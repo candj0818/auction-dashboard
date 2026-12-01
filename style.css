@@ -79,3 +79,5 @@ a { color: var(--brand); }
 ::placeholder { color: var(--sub); opacity: .75; }
 select { padding-left: 8px; padding-right: 4px; }
 .hint { font-size: 13px; color: var(--sub); margin: 10px 0 4px; }
+.pick { display: block; width: 100%; text-align: left; margin-top: 8px; background: var(--card); font-weight: 400; font-size: 15px; }
+.pick b { display: block; }

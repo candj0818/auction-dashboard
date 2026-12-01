@@ -85,7 +85,7 @@ async function send(cmds, label) {
         const cs = await api(`${BASE}/issues/${issue.number}/comments`);
         await load();
         const lines = cs.flatMap((c) => c.body.split("\n")).map((l) => l.trim()).filter(Boolean);
-        fails.push(...lines.filter((l) => l.includes("못했습니다")));
+        fails.push(...lines.filter((l) => l.includes("못했습니다")).map((text) => ({ text, cmds })));
         toast(lines.filter((l) => !l.includes("못했습니다")).join("\n") || "처리하지 못한 것이 있습니다.", 8000);
         return;
       }
@@ -234,7 +234,7 @@ function addForm() {
         h("div", {}, h("label", { htmlFor: "court" }, "법원"), court),
         h("div", {}, h("label", { htmlFor: "no" }, "사건번호"), no)),
       h("label", { htmlFor: "memo" }, "메모 (안 써도 됨)"), memo, one,
-      h("p", { className: "hint" }, "법원을 몰라도 됩니다. 서울·경기·인천 16개 법원에서 찾습니다(길면 3분).")),
+      h("p", { className: "hint" }, "법원을 고르면 1분 안에 끝납니다. 몰라도 16개 법원에서 찾아 줍니다(약 2분).")),
     h("details", { open: draft.manyOpen, ontoggle: (e) => { draft.manyOpen = e.target.open; } }, h("summary", {}, "여러 건 한 번에 넣기"), many, bulk));
 }
 
@@ -301,6 +301,22 @@ function caseCard(c) {
   return el;
 }
 
+function failNote(f) {
+  const close = () => { fails = fails.filter((x) => x !== f); render(); };
+  const m = f.text.match(/(\d{4}타경\d+)은\(는\) 여러 법원에 있습니다: (.+)\. 법원을 골라/);
+  if (!m) return h("div", { className: "note bad" }, f.text, h("div", { className: "acts" }, h("button", { className: "small", type: "button", onclick: close }, "닫기")));
+  const no = m[1], cmd = f.cmds.find((c) => c.includes(no)) || "", memo = cmd.slice(cmd.indexOf(no) + no.length).trim();
+  return h("div", { className: "note" }, h("b", {}, `${no}이(가) 여러 법원에 있습니다. 내 물건을 고르세요.`),
+    m[2].split(" / ").map((x) => {
+      const p = x.indexOf("("), court = x.slice(0, p);
+      const b = h("button", { className: "pick", type: "button", onclick: async () => {
+        b.disabled = true;
+        try { await send([`등록 ${court} ${no} ${memo}`.trim()], `${court} ${no} 등록 중`); close(); } catch (e) { toast(e.message); b.disabled = false; }
+      } }, h("b", {}, court), x.slice(p + 1, -1));
+      return b;
+    }), h("div", { className: "acts" }, h("button", { className: "small", type: "button", onclick: close }, "닫기")));
+}
+
 function render() {
   if (!board) return;
   const y = scrollY, at = board.확인시각 ? new Date(board.확인시각) : null;
@@ -324,7 +340,7 @@ function render() {
     age > 30 ? h("p", { className: "note bad" }, `${Math.floor(age / 24)}일 넘게 새로 확인되지 않았습니다. '지금 확인'을 눌러 보세요.`) : "",
     ...(board.안내 || []).map((t) => h("p", { className: "note bad" }, t)),
     ...(board.오류줄 || []).map((t) => h("p", { className: "note" }, `읽지 못한 줄: ${t}`)),
-    ...fails.map((t) => h("p", { className: "note bad" }, t, " ", h("button", { className: "small", type: "button", onclick: () => { fails = fails.filter((f) => f !== t); render(); } }, "닫기"))),
+    ...fails.map(failNote),
     ...waiting.map((w) => h("p", { className: "note" }, `${w.label}…`)),
     ...(fresh.length ? [h("h2", {}, `새 소식 ${fresh.length}건`, h("button", { className: "small", type: "button", onclick: async () => { markAll(); await saveSeen(); render(); } }, "다 봤어요")),
       h("ul", { className: "news" }, fresh.map((r) => h("li", {}, h("b", {}, `${r.날짜.slice(5).replace("-", "/")} · ${keyOf(r.c)}${r.c.메모 ? " · " + r.c.메모 : ""}`), r.내용)))] : []),
