@@ -1,0 +1,11 @@
+{
+  "name": "내 경매",
+  "short_name": "내 경매",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#eef1ee",
+  "theme_color": "#eef1ee",
+  "icons": [{ "src": "icon.png", "sizes": "180x180", "type": "image/png" }]
+}
