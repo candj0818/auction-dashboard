@@ -258,6 +258,89 @@ function itemBlock(i, many, log) {
     row("주소", i.주소.join("\n")), row("비고", i.비고))];
 }
 
+// ---------- 마이옥션 ----------
+const myCache = new Map(), photoCache = new Map(), openSec = new Set();
+function myChips(m) {
+  const s = m.물건[0]?.요약 || {};
+  return h("div", { className: "chips" },
+    (s.건물평 || s.토지평) && h("span", {}, [s.종류, s.건물평 && `건물 ${s.건물평}평`, s.토지평 && `토지 ${s.토지평}평`].filter(Boolean).join(" · ")),
+    (s.특수 || []).map((t) => h("span", { className: "warn" }, t)),
+    s.임차인 ? h("span", { className: s.대항력 ? "warn" : "" }, `임차인 ${s.임차인}명${s.대항력 ? ` · 대항력 ${s.대항력}명` : ""}`) : null,
+    s.예상인수 ? h("span", { className: "bad" }, `예상 인수금 ${won(s.예상인수)}`) : null);
+}
+async function photo(name) {
+  if (!photoCache.has(name)) {
+    const r = await fetch(fileUrl(`마이옥션/${name}`), { cache: "no-store", headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github.raw+json" } });
+    if (!r.ok) throw new Error("사진을 불러오지 못했습니다.");
+    photoCache.set(name, URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: "image/jpeg" })));
+  }
+  return photoCache.get(name);
+}
+/** 표: '제목 칸 + 값 칸' 줄은 목록으로, 머리줄이 있는 표는 한 줄을 카드 하나로 보여준다(휴대폰용). */
+function myTable(rows, header) {
+  const heads = rows[0].every((c) => c.h) ? rows[0] : header;
+  const bodyRows = rows[0].every((c) => c.h) ? rows.slice(1) : rows;
+  if (!heads || bodyRows.some((r) => r[0].h && r.length < heads.length && r[0].s)) {
+    const pairs = [];
+    for (const r of bodyRows) {
+      if (r[0].h) for (let i = 0; i < r.length; i += 1) {
+        if (!r[i].h) continue;
+        const vals = []; let k = i + 1;
+        while (k < r.length && !r[k].h) { if (r[k].t) vals.push(r[k].t); k += 1; }
+        if (vals.length) pairs.push(h("dt", {}, r[i].t), h("dd", {}, vals.join("\n")));
+      } else pairs.push(h("dt", {}, ""), h("dd", {}, r.map((c) => c.t).filter(Boolean).join(" · ")));
+    }
+    return h("dl", {}, pairs);
+  }
+  // rowspan으로 합쳐진 칸을 아래 줄에 이어 붙인다
+  const carry = [], out = [];
+  for (const r of bodyRows) {
+    const line = []; let k = 0, fresh = 0;
+    for (let col = 0; col < heads.length; col += 1) {
+      if (carry[col]?.left > 0) { carry[col].left -= 1; line.push({ t: "" }); continue; }
+      const cell = r[k]; k += 1;
+      if (!cell) { line.push({ t: "" }); continue; }
+      fresh += cell.t ? 1 : 0; line.push(cell);
+      if (cell.r > 1) carry[col] = { left: cell.r - 1 };
+      for (let x = 1; x < (cell.s || 1) && col + 1 < heads.length; x += 1) { col += 1; line.push({ t: "" }); }
+    }
+    if (fresh) out.push(h("li", {}, line.map((c, i) => c.t && h("div", {}, h("small", {}, heads[i]?.t || ""), h("span", {}, c.t)))));
+  }
+  return h("ul", { className: "rows" }, out);
+}
+function mySection(sec, key) {
+  const open1 = openSec.has(key);
+  const d = h("details", { className: "sec", open: open1, ontoggle: (e) => { e.target.open ? openSec.add(key) : openSec.delete(key); } }, h("summary", {}, sec.제목, sec.참고 && h("small", {}, sec.참고.replace(/^\[|\]$/g, ""))));
+  if (sec.글) d.append(h("p", { className: "long" }, sec.글));
+  let header = null;
+  for (const t of sec.표) {
+    if (t.length === 1 && t[0].every((c) => c.h)) { header = t[0]; continue; }
+    d.append(myTable(t, header)); header = null;
+  }
+  return d;
+}
+function myBlock(c) {
+  const box = h("div", { className: "my" }), k = keyOf(c);
+  if (!c.마이옥션) { box.append(h("h3", {}, "마이옥션 정보"), h("p", { className: "hint" }, "아직 가져오지 않았습니다. PC에서 ‘마이옥션 저장’을 실행하면 나타납니다.")); return box; }
+  const ver = k + c.마이옥션.저장일;
+  const draw = (d) => {
+    box.replaceChildren(h("h3", {}, `마이옥션 정보 (${d.저장일} 기준)`));
+    d.물건.forEach((it, n) => {
+      if (d.물건.length > 1) box.append(h("h3", {}, it.머리));
+      if (it.사진.length) {
+        const strip = h("div", { className: "photos" });
+        it.사진.forEach((name) => { const im = h("img", { alt: "물건 사진", loading: "lazy" }); strip.append(im); photo(name).then((u) => { im.src = u; }).catch(() => im.remove()); });
+        box.append(strip);
+      }
+      it.섹션.forEach((sec, i) => box.append(mySection(sec, `${k}/${n}/${i}`)));
+    });
+  };
+  if (myCache.has(ver)) { draw(myCache.get(ver)); return box; }
+  box.append(h("h3", {}, "마이옥션 정보"), h("p", { className: "hint" }, "불러오는 중…"));
+  api(fileUrl(`마이옥션/${c.법원}_${c.번호}.json`), { raw: true }).then((t) => { const d = JSON.parse(t); myCache.set(ver, d); draw(d); }).catch((e) => box.replaceChildren(h("p", { className: "err" }, e.message)));
+  return box;
+}
+
 function caseCard(c) {
   const k = keyOf(c), x = info(c), i = x.main, s = c.정보, isOpen = open.has(k);
   const pct = i && i.감정가 && i.최저가 ? Math.round(i.최저가 * 100 / i.감정가) : 0;
@@ -266,16 +349,16 @@ function caseCard(c) {
       h("div", { className: "who" }, `${k}${i ? " · " + i.상태.replace("(진행)", "") : ""}${s?.정지 ? " · " + s.정지 : ""}${x.items.length > 1 ? ` · 물건 ${x.items.length}개` : ""}`),
       c.메모 && h("div", { className: "memo" }, c.메모),
       i && h("div", { className: "addr" }, i.주소.at(-1) || "주소 없음"),
+      c.마이옥션 && myChips(c.마이옥션),
       c.오류 && h("div", { className: "err" }, c.오류),
       i && i.최저가 ? [h("div", { className: "price" }, h("span", {}, "최저가"), h("strong", {}, won(i.최저가)), h("span", {}, `${pct ? `감정가의 ${pct}% · ` : ""}보증금 ${won(i.최저가 * Number(i.보증금률) / 100)}`)),
         pct ? h("progress", { className: "bar", max: 100, value: Math.min(pct, 100), "aria-label": `감정가 대비 ${pct}%` }) : null] : null));
   const el = h("article", { className: "case" }, head);
   if (!isOpen) return el;
-  const [y, n] = c.번호.split("타경");
-  const saved = h("pre", { hidden: true });
   const body = h("div", { className: "body" });
   if (s) {
     body.append(...x.items.flatMap((it) => itemBlock(it, x.items.length > 1, s.기일결과)).filter(Boolean));
+    body.append(myBlock(c));
     body.append(h("h3", {}, "사건 정보"), h("dl", {}, h("dt", {}, "법원"), h("dd", {}, `${s.법원명} ${s.담당}`), h("dt", {}, "전화"), h("dd", {}, s.전화 || "-"),
       h("dt", {}, "사건명"), h("dd", {}, s.사건명 || "-"), h("dt", {}, "개시결정"), h("dd", {}, day(s.개시결정)), h("dt", {}, "배당요구종기"), h("dd", {}, day(s.배당요구종기)), h("dt", {}, "청구금액"), h("dd", {}, full(s.청구금액))));
     body.append(h("h3", {}, "변동 기록"), h("ul", { className: "log" }, [...(c.기록 || [])].reverse().map((r) => h("li", {}, h("time", {}, r.날짜), r.내용))));
@@ -292,11 +375,7 @@ function caseCard(c) {
   const del = h("button", { className: "small danger", type: "button", onclick: () => {
     if (confirm(`${k}을(를) 목록에서 지울까요? 변동 기록도 함께 지워집니다.`)) act(del, `삭제 ${k}`, `${k} 삭제 중`)();
   } }, "삭제");
-  const my = c.마이옥션 && h("button", { className: "small", type: "button", onclick: async () => {
-    if (!saved.hidden) { saved.hidden = true; return; }
-    try { saved.textContent = saved.textContent || (await api(fileUrl(`마이옥션/${c.법원}_${c.번호}.md`), { raw: true })).replace(/^\[.*\n/m, "").replace(/```(text)?/g, "").trim(); saved.hidden = false; } catch (e) { toast(e.message); }
-  } }, "저장한 마이옥션");
-  body.append(h("div", { className: "acts" }, h("a", { className: "btn small", target: "_blank", rel: "noopener noreferrer", href: `https://www.my-auction.co.kr/auction/search_list.php?aresult=all&sno=${y}&tno=${n}` }, "마이옥션 열기"), my, edit, del), saved);
+  body.append(h("div", { className: "acts" }, h("a", { className: "btn", target: "_blank", rel: "noopener noreferrer", href: c.마이옥션?.물건[0]?.주소 || "http://www.my-auction.co.kr/" }, "마이옥션 열기"), edit, del));
   el.append(body);
   return el;
 }

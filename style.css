@@ -81,3 +81,18 @@ select { padding-left: 8px; padding-right: 4px; }
 .hint { font-size: 13px; color: var(--sub); margin: 10px 0 4px; }
 .pick { display: block; width: 100%; text-align: left; margin-top: 8px; background: var(--card); font-weight: 400; font-size: 15px; }
 .pick b { display: block; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.chips span { font-size: 12px; padding: 1px 8px; border-radius: 6px; background: var(--leaf); color: var(--sub); }
+.chips .warn { background: var(--amber-bg); color: var(--amber); }
+.chips .bad { background: var(--red-bg); color: var(--red); font-weight: 700; }
+.photos { display: flex; gap: 8px; overflow-x: auto; margin: 8px -16px; padding: 0 16px; scroll-snap-type: x proximity; }
+.photos img { height: 170px; min-width: 120px; border-radius: 10px; background: var(--leaf); scroll-snap-align: start; }
+.sec { border-top: 1px solid var(--line); }
+.sec summary { color: var(--ink); font-size: 15px; font-weight: 600; padding: 12px 0; }
+.sec summary small { display: block; font-weight: 400; color: var(--sub); font-size: 12px; padding-left: 16px; }
+.sec[open] { padding-bottom: 14px; }
+.long { white-space: pre-line; font-size: 15px; margin: 0; }
+.rows { list-style: none; margin: 0; padding: 0; }
+.rows li { background: var(--bg); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; }
+.rows small { display: block; color: var(--sub); font-size: 12px; }
+.rows span { white-space: pre-line; font-size: 14px; font-variant-numeric: tabular-nums; }
