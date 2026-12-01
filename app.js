@@ -7,15 +7,10 @@ const KEY_PAGE = "https://github.com/settings/personal-access-tokens/new?" + new
 const COURTS = {
   "서울": ["서울중앙", "서울동부", "서울서부", "서울남부", "서울북부"],
   "경기·인천": ["의정부", "고양", "남양주", "인천", "부천", "수원", "성남", "여주", "평택", "안산", "안양"],
-  "강원": ["춘천", "강릉", "원주", "속초", "영월"],
-  "충청": ["청주", "충주", "제천", "영동", "대전", "홍성", "논산", "천안", "공주", "서산"],
-  "대구·경북": ["대구", "대구서부", "안동", "경주", "김천", "상주", "의성", "영덕", "포항"],
-  "부산·울산·경남": ["부산", "부산동부", "부산서부", "울산", "창원", "마산", "진주", "통영", "밀양", "거창"],
-  "호남·제주": ["광주", "목포", "장흥", "순천", "해남", "전주", "군산", "정읍", "남원", "제주"],
 };
 const ALL = Object.values(COURTS).flat();
 const $app = document.getElementById("app"), $toast = document.getElementById("toast");
-let token = "", aes = null, board = null, seen = {}, open = new Set(), waiting = [], lastCourt = "";
+let token = "", aes = null, board = null, seen = {}, open = new Set(), waiting = [], fails = [], lastCourt = "";
 
 // ---------- 작은 도구 ----------
 function h(tag, props = {}, ...kids) {
@@ -79,17 +74,19 @@ async function reload() {
 async function send(cmds, label) {
   const issue = await api(`${BASE}/issues`, { method: "POST", body: { title: "대시보드 요청", body: cmds.join("\n") } });
   const job = { label }; waiting.push(job); render();
-  toast("보냈습니다. 보통 1분쯤 걸립니다.");
+  toast("보냈습니다. 보통 1~3분 걸립니다.");
   (async () => {
     try {
-      for (let i = 0; i < 60; i++) {
+      for (let i = 0; i < 100; i++) {
         await sleep(5000);
         let now;
         try { now = await api(`${BASE}/issues/${issue.number}`); } catch (e) { if (e.status === 0) continue; throw e; }
         if (now.state !== "closed") continue;
         const cs = await api(`${BASE}/issues/${issue.number}/comments`);
         await load();
-        toast(cs.map((c) => c.body).join("\n") || "처리했습니다.", 8000);
+        const lines = cs.flatMap((c) => c.body.split("\n")).map((l) => l.trim()).filter(Boolean);
+        fails.push(...lines.filter((l) => l.includes("못했습니다")));
+        toast(lines.filter((l) => !l.includes("못했습니다")).join("\n") || "처리하지 못한 것이 있습니다.", 8000);
         return;
       }
       toast("아직 처리 중입니다. 잠시 뒤 새로고침해 보세요.", 8000);
@@ -100,9 +97,9 @@ async function send(cmds, label) {
 // ---------- 사건번호 읽기 ----------
 function parseCase(text, court) {
   const m = text.match(/((?:19|20)\d{2})\s*(?:타경|-|\s)\s*(\d{1,7})(?!\d)/);
-  if (!m) return { error: "사건번호를 2023타경106499처럼 써 주세요." };
+  if (!m) return { error: "사건번호를 2025타경12345처럼 써 주세요." };
   const head = text.slice(0, m.index).replace(/지방법원|지법|지원|법원|[\s,/]/g, "");
-  if (head && !ALL.includes(head)) return { error: `법원 이름 '${head}'을(를) 모릅니다. 목록에서 골라 주세요.` };
+  if (head && !ALL.includes(head)) return { error: `법원 이름 '${head}'은(는) 목록에 없습니다. 서울·경기·인천 법원만 됩니다.` };
   const c = head || court || "";
   return { court: c, no: `${m[1]}타경${Number(m[2])}`, memo: text.slice(m.index + m[0].length).replace(/\s+/g, " ").trim() };
 }
@@ -205,9 +202,9 @@ function addForm() {
   const err = h("p", { className: "err", role: "alert" });
   const court = h("select", { id: "court", onchange: () => { lastCourt = court.value; } }, h("option", { value: "" }, "자동 찾기"),
     Object.entries(COURTS).map(([g, list]) => h("optgroup", { label: g }, list.map((c) => h("option", { value: c, selected: c === lastCourt }, c)))));
-  const no = h("input", { id: "no", autocomplete: "off", placeholder: "2023타경106499", value: draft.no, oninput: () => { draft.no = no.value; } });
+  const no = h("input", { id: "no", autocomplete: "off", placeholder: "2025타경12345", value: draft.no, oninput: () => { draft.no = no.value; } });
   const memo = h("input", { id: "memo", autocomplete: "off", maxLength: 200, placeholder: "예: 현장 가보기, 시세 확인", value: draft.memo, oninput: () => { draft.memo = memo.value; } });
-  const many = h("textarea", { id: "many", placeholder: "서울중앙 2023타경106499 메모\n부천 2024타경1234", value: draft.many, oninput: () => { draft.many = many.value; } });
+  const many = h("textarea", { id: "many", placeholder: "안산 2025타경12345 메모\n2025타경67890", value: draft.many, oninput: () => { draft.many = many.value; } });
   const submit = async (btn, list) => {
     err.textContent = "";
     const bad = list.find((x) => x.error);
@@ -237,7 +234,7 @@ function addForm() {
         h("div", {}, h("label", { htmlFor: "court" }, "법원"), court),
         h("div", {}, h("label", { htmlFor: "no" }, "사건번호"), no)),
       h("label", { htmlFor: "memo" }, "메모 (안 써도 됨)"), memo, one,
-      h("p", { className: "hint" }, "법원을 모르면 ‘자동 찾기’로 두세요. 매각공고 중인 사건만 찾을 수 있습니다.")),
+      h("p", { className: "hint" }, "법원을 몰라도 됩니다. 서울·경기·인천 16개 법원에서 찾습니다(길면 3분).")),
     h("details", { open: draft.manyOpen, ontoggle: (e) => { draft.manyOpen = e.target.open; } }, h("summary", {}, "여러 건 한 번에 넣기"), many, bulk));
 }
 
@@ -327,6 +324,7 @@ function render() {
     age > 30 ? h("p", { className: "note bad" }, `${Math.floor(age / 24)}일 넘게 새로 확인되지 않았습니다. '지금 확인'을 눌러 보세요.`) : "",
     ...(board.안내 || []).map((t) => h("p", { className: "note bad" }, t)),
     ...(board.오류줄 || []).map((t) => h("p", { className: "note" }, `읽지 못한 줄: ${t}`)),
+    ...fails.map((t) => h("p", { className: "note bad" }, t, " ", h("button", { className: "small", type: "button", onclick: () => { fails = fails.filter((f) => f !== t); render(); } }, "닫기"))),
     ...waiting.map((w) => h("p", { className: "note" }, `${w.label}…`)),
     ...(fresh.length ? [h("h2", {}, `새 소식 ${fresh.length}건`, h("button", { className: "small", type: "button", onclick: async () => { markAll(); await saveSeen(); render(); } }, "다 봤어요")),
       h("ul", { className: "news" }, fresh.map((r) => h("li", {}, h("b", {}, `${r.날짜.slice(5).replace("-", "/")} · ${keyOf(r.c)}${r.c.메모 ? " · " + r.c.메모 : ""}`), r.내용)))] : []),
