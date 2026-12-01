@@ -78,3 +78,4 @@ a { color: var(--brand); }
 .btn { color: var(--ink); font-size: 14px; min-height: 38px; padding: 4px 12px; }
 ::placeholder { color: var(--sub); opacity: .75; }
 select { padding-left: 8px; padding-right: 4px; }
+.hint { font-size: 13px; color: var(--sub); margin: 10px 0 4px; }

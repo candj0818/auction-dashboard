@@ -103,8 +103,7 @@ function parseCase(text, court) {
   if (!m) return { error: "사건번호를 2023타경106499처럼 써 주세요." };
   const head = text.slice(0, m.index).replace(/지방법원|지법|지원|법원|[\s,/]/g, "");
   if (head && !ALL.includes(head)) return { error: `법원 이름 '${head}'을(를) 모릅니다. 목록에서 골라 주세요.` };
-  const c = head || court;
-  if (!c) return { error: "법원을 골라 주세요." };
+  const c = head || court || "";
   return { court: c, no: `${m[1]}타경${Number(m[2])}`, memo: text.slice(m.index + m[0].length).replace(/\s+/g, " ").trim() };
 }
 
@@ -204,7 +203,7 @@ function news() {
 let draft = { no: "", memo: "", many: "", manyOpen: false };
 function addForm() {
   const err = h("p", { className: "err", role: "alert" });
-  const court = h("select", { id: "court", onchange: () => { lastCourt = court.value; } }, h("option", { value: "" }, "고르기"),
+  const court = h("select", { id: "court", onchange: () => { lastCourt = court.value; } }, h("option", { value: "" }, "자동 찾기"),
     Object.entries(COURTS).map(([g, list]) => h("optgroup", { label: g }, list.map((c) => h("option", { value: c, selected: c === lastCourt }, c)))));
   const no = h("input", { id: "no", autocomplete: "off", placeholder: "2023타경106499", value: draft.no, oninput: () => { draft.no = no.value; } });
   const memo = h("input", { id: "memo", autocomplete: "off", maxLength: 200, placeholder: "예: 현장 가보기, 시세 확인", value: draft.memo, oninput: () => { draft.memo = memo.value; } });
@@ -213,11 +212,11 @@ function addForm() {
     err.textContent = "";
     const bad = list.find((x) => x.error);
     if (bad) { err.textContent = bad.error; return; }
-    const dup = list.find((x) => !x.memo && board.사건.some((c) => c.법원 === x.court && c.번호 === x.no));
+    const dup = list.find((x) => !x.memo && x.court && board.사건.some((c) => c.법원 === x.court && c.번호 === x.no));
     if (dup) { err.textContent = `${dup.court} ${dup.no}은(는) 이미 있습니다.`; return; }
     btn.disabled = true;
     try {
-      await send(list.map((x) => `등록 ${x.court} ${x.no} ${x.memo}`.trim()), list.length > 1 ? `${list.length}건 등록 중` : `${list[0].court} ${list[0].no} 등록 중`);
+      await send(list.map((x) => `등록 ${x.court} ${x.no} ${x.memo}`.replace(/\s+/g, " ").trim()), list.length > 1 ? `${list.length}건 등록 중` : `${list[0].court} ${list[0].no} 등록 중`.trim());
       draft = { no: "", memo: "", many: "", manyOpen: false }; render();
     } catch (x) { err.textContent = x.message; btn.disabled = false; }
   };
@@ -237,7 +236,8 @@ function addForm() {
       h("div", { className: "row" },
         h("div", {}, h("label", { htmlFor: "court" }, "법원"), court),
         h("div", {}, h("label", { htmlFor: "no" }, "사건번호"), no)),
-      h("label", { htmlFor: "memo" }, "메모 (안 써도 됨)"), memo, one),
+      h("label", { htmlFor: "memo" }, "메모 (안 써도 됨)"), memo, one,
+      h("p", { className: "hint" }, "법원을 모르면 ‘자동 찾기’로 두세요. 매각공고 중인 사건만 찾을 수 있습니다.")),
     h("details", { open: draft.manyOpen, ontoggle: (e) => { draft.manyOpen = e.target.open; } }, h("summary", {}, "여러 건 한 번에 넣기"), many, bulk));
 }
 
