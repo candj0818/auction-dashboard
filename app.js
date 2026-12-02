@@ -749,6 +749,7 @@ function listView() {
     showAdd ? addForm() : "",
     age > 30 ? h("p", { className: "note bad" }, `${Math.floor(age / 24)}일 넘게 새로 확인되지 않았습니다. '지금 확인'을 눌러 보세요.`) : "",
     pc && pc.로그인 === false ? h("p", { className: "note bad" }, pc.안내 || "마이옥션 로그인이 풀렸습니다. PC에서 로그인해 주세요.") : "",
+    pc?.분석안내 ? h("p", { className: "note" }, pc.분석안내) : "",
     ...(board.안내 || []).map((t) => h("p", { className: "note bad" }, t)),
     ...(board.오류줄 || []).map((t) => h("p", { className: "note" }, `읽지 못한 줄: ${t}`)),
     ...fails.map(failNote),
