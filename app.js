@@ -65,7 +65,11 @@ async function api(url, { raw = false, method = "GET", body } = {}) {
   return raw ? r.text() : r.json();
 }
 const fileUrl = (p) => `${BASE}/contents/${p.split("/").map(encodeURIComponent).join("/")}`;
-async function load() { board = JSON.parse(await api(fileUrl("data/대시보드.json"), { raw: true })); }
+let pc = null; // PC 쪽 마이옥션 자동 가져오기 상태
+async function load() {
+  board = JSON.parse(await api(fileUrl("data/대시보드.json"), { raw: true }));
+  pc = await api(fileUrl("data/마이옥션상태.json"), { raw: true }).then(JSON.parse).catch(() => null);
+}
 async function reload() {
   try { await load(); render(); } catch (e) { toast(e.message); }
 }
@@ -563,6 +567,7 @@ function listView() {
     cases.length ? h("button", { className: "addbtn", type: "button", "aria-expanded": String(showAdd), onclick: () => { adding = !adding; render(); } }, showAdd ? "등록 닫기" : "+ 사건 등록") : "",
     showAdd ? addForm() : "",
     age > 30 ? h("p", { className: "note bad" }, `${Math.floor(age / 24)}일 넘게 새로 확인되지 않았습니다. '지금 확인'을 눌러 보세요.`) : "",
+    pc && pc.로그인 === false ? h("p", { className: "note bad" }, pc.안내 || "마이옥션 로그인이 풀렸습니다. PC에서 로그인해 주세요.") : "",
     ...(board.안내 || []).map((t) => h("p", { className: "note bad" }, t)),
     ...(board.오류줄 || []).map((t) => h("p", { className: "note" }, `읽지 못한 줄: ${t}`)),
     ...fails.map(failNote),
