@@ -10,7 +10,7 @@ const COURTS = {
 };
 const ALL = Object.values(COURTS).flat();
 const $app = document.getElementById("app"), $toast = document.getElementById("toast");
-let token = "", aes = null, board = null, seen = {}, open = new Set(), waiting = [], fails = [], lastCourt = "";
+let token = "", aes = null, board = null, seen = {}, waiting = [], fails = [], lastCourt = "";
 
 // ---------- 작은 도구 ----------
 function h(tag, props = {}, ...kids) {
@@ -21,7 +21,7 @@ function h(tag, props = {}, ...kids) {
     else if (k in el && k !== "list") el[k] = v;
     else el.setAttribute(k, v);
   }
-  el.append(...kids.flat().filter((x) => x !== null && x !== undefined && x !== false && x !== ""));
+  el.append(...kids.flat(Infinity).filter((x) => x !== null && x !== undefined && x !== false && x !== ""));
   return el;
 }
 let toastTimer;
@@ -214,7 +214,7 @@ function addForm() {
     btn.disabled = true;
     try {
       await send(list.map((x) => `등록 ${x.court} ${x.no} ${x.memo}`.replace(/\s+/g, " ").trim()), list.length > 1 ? `${list.length}건 등록 중` : `${list[0].court} ${list[0].no} 등록 중`.trim());
-      draft = { no: "", memo: "", many: "", manyOpen: false }; render();
+      draft = { no: "", memo: "", many: "", manyOpen: false }; adding = false; render();
     } catch (x) { err.textContent = x.message; btn.disabled = false; }
   };
   const one = h("button", { className: "main" }, "등록");
@@ -238,146 +238,291 @@ function addForm() {
     h("details", { open: draft.manyOpen, ontoggle: (e) => { draft.manyOpen = e.target.open; } }, h("summary", {}, "여러 건 한 번에 넣기"), many, bulk));
 }
 
-function leaf(x) {
-  if (x.ended) return h("div", { className: "leaf none" }, h("strong", {}, "종료"), h("span", {}, x.ended));
-  const t = x.main && ymd(x.main.기일);
-  if (!t) return h("div", { className: "leaf none" }, h("strong", {}, "기일 미정"));
-  const n = x.main.n;
-  return h("div", { className: "leaf " + (n < 0 ? "" : n <= 3 ? "now" : n <= 7 ? "soon" : "") },
-    h("span", {}, `${t.getUTCFullYear()}년 ${t.getUTCMonth() + 1}월`), h("strong", {}, t.getUTCDate()), h("span", {}, `${WEEK[t.getUTCDay()]}요일`), h("em", {}, dtext(n)));
+// ---------- 화면 이동 (뒤로 가기 단추가 그대로 먹는다) ----------
+let view = { type: "list" }, listScroll = 0;
+history.replaceState(null, "");
+function go(next) {
+  if (view.type === "list") listScroll = scrollY;
+  view = next; history.pushState(next, ""); render(); scrollTo(0, 0);
 }
+function back() { history.back(); }
+addEventListener("popstate", (e) => {
+  if (!board) return;
+  view = e.state || { type: "list" }; render();
+  scrollTo(0, view.type === "list" ? listScroll : 0);
+});
+const findCase = (k) => board.사건.find((c) => keyOf(c) === k);
 
-function itemBlock(i, many, log) {
-  const last = log.filter((r) => r.물건 === i.seq).sort((a, b) => b.날짜.localeCompare(a.날짜))[0];
-  const row = (k, v) => v ? [h("dt", {}, k), h("dd", {}, v)] : [];
-  return [many && h("h3", {}, `물건 ${i.seq}`), h("dl", {},
-    row("상태", i.상태), row("입찰일", i.기일 ? `${day(i.기일)}${hm(i.시각)} ${dtext(i.n)}` : "미정"),
-    row("입찰기간", i.입찰시작 && `${day(i.입찰시작)} ~ ${day(i.입찰끝)}`),
-    row("최저가", full(i.최저가)), row("보증금", i.최저가 && `${full(i.최저가 * Number(i.보증금률) / 100)} (${i.보증금률}%)`),
-    row("감정가", full(i.감정가)), row("매각가", i.매각가 && full(i.매각가)), row("최근 결과", last && `${day(last.날짜)} ${last.결과}`),
-    row("주소", i.주소.join("\n")), row("비고", i.비고))];
-}
-
-// ---------- 마이옥션 ----------
-const myCache = new Map(), photoCache = new Map(), openSec = new Set();
-function myChips(m) {
-  const s = m.물건[0]?.요약 || {};
-  return h("div", { className: "chips" },
-    (s.건물평 || s.토지평) && h("span", {}, [s.종류, s.건물평 && `건물 ${s.건물평}평`, s.토지평 && `토지 ${s.토지평}평`].filter(Boolean).join(" · ")),
-    (s.특수 || []).map((t) => h("span", { className: "warn" }, t)),
-    s.임차인 ? h("span", { className: s.대항력 ? "warn" : "" }, `임차인 ${s.임차인}명${s.대항력 ? ` · 대항력 ${s.대항력}명` : ""}`) : null,
-    s.예상인수 ? h("span", { className: "bad" }, `예상 인수금 ${won(s.예상인수)}`) : null);
-}
+// ---------- 마이옥션 자료 ----------
+const myCache = new Map(), photoCache = new Map();
+const MIME = { jpg: "image/jpeg", png: "image/png", gif: "image/gif" };
 async function photo(name) {
   if (!photoCache.has(name)) {
-    const r = await fetch(fileUrl(`마이옥션/${name}`), { cache: "no-store", headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github.raw+json" } });
-    if (!r.ok) throw new Error("사진을 불러오지 못했습니다.");
-    photoCache.set(name, URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: "image/jpeg" })));
+    photoCache.set(name, (async () => {
+      const r = await fetch(fileUrl(`마이옥션/${name}`), { cache: "no-store", headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github.raw+json" } });
+      if (!r.ok) throw new Error("그림을 불러오지 못했습니다.");
+      return URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: MIME[name.split(".").at(-1)] || "image/jpeg" }));
+    })());
+    photoCache.get(name).catch(() => photoCache.delete(name));
   }
   return photoCache.get(name);
 }
-/** 표: '제목 칸 + 값 칸' 줄은 목록으로, 머리줄이 있는 표는 한 줄을 카드 하나로 보여준다(휴대폰용). */
-function myTable(rows, header) {
-  const heads = rows[0].every((c) => c.h) ? rows[0] : header;
-  const bodyRows = rows[0].every((c) => c.h) ? rows.slice(1) : rows;
-  if (!heads || bodyRows.some((r) => r[0].h && r.length < heads.length && r[0].s)) {
-    const pairs = [];
-    for (const r of bodyRows) {
-      if (r[0].h) for (let i = 0; i < r.length; i += 1) {
-        if (!r[i].h) continue;
-        const vals = []; let k = i + 1;
-        while (k < r.length && !r[k].h) { if (r[k].t) vals.push(r[k].t); k += 1; }
-        if (vals.length) pairs.push(h("dt", {}, r[i].t), h("dd", {}, vals.join("\n")));
-      } else pairs.push(h("dt", {}, ""), h("dd", {}, r.map((c) => c.t).filter(Boolean).join(" · ")));
-    }
-    return h("dl", {}, pairs);
+const watcher = new IntersectionObserver((list) => {
+  for (const e of list) if (e.isIntersecting) {
+    watcher.unobserve(e.target);
+    const im = e.target;
+    photo(im.dataset.name).then((u) => { im.src = u; im.classList.add("on"); }).catch(() => { im.alt = "불러오지 못했습니다"; im.classList.add("fail"); });
   }
-  // rowspan으로 합쳐진 칸을 아래 줄에 이어 붙인다
-  const carry = [], out = [];
-  for (const r of bodyRows) {
-    const line = []; let k = 0, fresh = 0;
-    for (let col = 0; col < heads.length; col += 1) {
-      if (carry[col]?.left > 0) { carry[col].left -= 1; line.push({ t: "" }); continue; }
-      const cell = r[k]; k += 1;
-      if (!cell) { line.push({ t: "" }); continue; }
-      fresh += cell.t ? 1 : 0; line.push(cell);
-      if (cell.r > 1) carry[col] = { left: cell.r - 1 };
-      for (let x = 1; x < (cell.s || 1) && col + 1 < heads.length; x += 1) { col += 1; line.push({ t: "" }); }
-    }
-    if (fresh) out.push(h("li", {}, line.map((c, i) => c.t && h("div", {}, h("small", {}, heads[i]?.t || ""), h("span", {}, c.t)))));
-  }
-  return h("ul", { className: "rows" }, out);
+}, { rootMargin: "800px" });
+function lazyImg(name, alt, cls = "") {
+  const im = h("img", { alt, className: cls });
+  im.dataset.name = name; watcher.observe(im);
+  return im;
 }
-function mySection(sec, key) {
-  const open1 = openSec.has(key);
-  const d = h("details", { className: "sec", open: open1, ontoggle: (e) => { e.target.open ? openSec.add(key) : openSec.delete(key); } }, h("summary", {}, sec.제목, sec.참고 && h("small", {}, sec.참고.replace(/^\[|\]$/g, ""))));
-  if (sec.글) d.append(h("p", { className: "long" }, sec.글));
-  let header = null;
-  for (const t of sec.표) {
-    if (t.length === 1 && t[0].every((c) => c.h)) { header = t[0]; continue; }
-    d.append(myTable(t, header)); header = null;
-  }
-  return d;
+async function loadMy(c) {
+  const ver = keyOf(c) + c.마이옥션.저장일 + (board.확인시각 || "");
+  if (!myCache.has(ver)) myCache.set(ver, JSON.parse(await api(fileUrl(`마이옥션/${c.법원}_${c.번호}.json`), { raw: true })));
+  return myCache.get(ver);
 }
-function myBlock(c) {
-  const box = h("div", { className: "my" }), k = keyOf(c);
-  if (!c.마이옥션) { box.append(h("h3", {}, "마이옥션 정보"), h("p", { className: "hint" }, "아직 가져오지 않았습니다. PC에서 ‘마이옥션 저장’을 실행하면 나타납니다.")); return box; }
-  const ver = k + c.마이옥션.저장일;
-  const draw = (d) => {
-    box.replaceChildren(h("h3", {}, `마이옥션 정보 (${d.저장일} 기준)`));
-    d.물건.forEach((it, n) => {
-      if (d.물건.length > 1) box.append(h("h3", {}, it.머리));
-      if (it.사진.length) {
-        const strip = h("div", { className: "photos" });
-        it.사진.forEach((name) => { const im = h("img", { alt: "물건 사진", loading: "lazy" }); strip.append(im); photo(name).then((u) => { im.src = u; }).catch(() => im.remove()); });
-        box.append(strip);
+const num = (s) => Number(String(s || "").replace(/[^\d]/g, "")) || 0;
+const secOf = (it, t) => it.섹션.find((s) => s.제목.includes(t));
+/** '제목 칸 + 값 칸' 표 → [[제목, 값]] */
+function kv(sec) {
+  const out = [];
+  for (const rows of sec?.표 || []) for (const r of rows) for (let i = 0; i < r.length; i += 1) {
+    if (!r[i].h) continue;
+    const vals = []; let k = i + 1;
+    while (k < r.length && !r[k].h) { if (r[k].t) vals.push(r[k].t); k += 1; }
+    if (vals.length) out.push([r[i].t.replace(/\n/g, " "), vals.join("\n")]);
+  }
+  return out;
+}
+/** 머리줄이 있는 표 → { 줄: [{머리: 값}], 글: [[제목, 글]] }. 합쳐진 칸은 아래 줄에도 채운다. */
+function grid(sec) {
+  const rows = [], notes = [];
+  let heads = null, noteLeft = 0;
+  for (const t of sec?.표 || []) {
+    if (t[0]?.length > 1 && t[0].every((c) => c.h)) heads = t[0].map((c) => c.t.replace(/\n/g, "/"));
+    const carry = [];
+    for (const r of t) {
+      if (r.length > 1 && r.every((c) => c.h)) continue;
+      const wide = heads && r.some((c) => (c.s || 1) >= heads.length - 2 && heads.length > 3);
+      if (!heads || wide) {
+        const text = r.slice(r.length > 1 ? 1 : 0).map((c) => c.t).filter(Boolean).join("\n");
+        if (noteLeft > 0 && r.length === 1) { notes.at(-1)[1] += "\n" + text; noteLeft -= 1; continue; }
+        if (text) notes.push([r.length > 1 ? r[0].t.replace(/\n/g, " ") : "", text]);
+        noteLeft = (r[0].r || 1) - 1;
+        continue;
       }
-      it.섹션.forEach((sec, i) => box.append(mySection(sec, `${k}/${n}/${i}`)));
-    });
-  };
-  if (myCache.has(ver)) { draw(myCache.get(ver)); return box; }
-  box.append(h("h3", {}, "마이옥션 정보"), h("p", { className: "hint" }, "불러오는 중…"));
-  api(fileUrl(`마이옥션/${c.법원}_${c.번호}.json`), { raw: true }).then((t) => { const d = JSON.parse(t); myCache.set(ver, d); draw(d); }).catch((e) => box.replaceChildren(h("p", { className: "err" }, e.message)));
-  return box;
+      const o = { _new: [] }; let k = 0;
+      for (let col = 0; col < heads.length; col += 1) {
+        if (carry[col]?.left > 0) { carry[col].left -= 1; o[heads[col]] = carry[col].t; continue; }
+        const cell = r[k]; k += 1;
+        o[heads[col]] = cell?.t || ""; o._new.push(heads[col]);
+        if (cell?.r > 1) carry[col] = { left: cell.r - 1, t: cell.t };
+      }
+      rows.push(o);
+    }
+  }
+  return { 줄: rows, 글: notes };
+}
+const pick = (o, ...names) => { for (const n of names) for (const k of Object.keys(o)) if (k.includes(n) && o[k]) return o[k]; return ""; };
+const tag = (text, cls = "") => h("span", { className: `tag ${cls}` }, text);
+const fateTag = (t) => t ? tag(t, /인수/.test(t) ? "bad" : /기준/.test(t) ? "warn" : "ok") : null;
+const pairs = (list) => h("dl", {}, list.filter(([, v]) => v).map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
+const block = (title, ...kids) => { const list = kids.flat(3).filter(Boolean); return list.length ? h("section", { className: "block" }, title && h("h3", {}, title), list) : null; };
+
+// ---------- 물건 화면의 칸들 ----------
+/** 긴 검토의견: 번호 제목과 '항목: 내용'을 눈에 띄게 */
+function opinion(text) {
+  return text.split("\n").filter(Boolean).map((l) => {
+    if (/^\d+\.\s/.test(l)) return h("h4", {}, l);
+    const m = l.match(/^([^:.]{2,28}):\s*(.*)$/);
+    return m ? h("p", {}, h("b", {}, m[1]), m[2] ? h("br") : "", m[2]) : h("p", {}, l);
+  });
+}
+function tenantCards(it) {
+  const { 줄, 글 } = grid(secOf(it, "임차인"));
+  const cards = 줄.map((o) => {
+    const [deposit = "", rent = ""] = pick(o, "보증금").split("\n"), power = /^O/i.test(pick(o, "대항력"));
+    return h("li", {}, h("div", { className: "line" }, h("strong", {}, pick(o, "임차인")), power ? tag("대항력 있음", "bad") : tag("대항력 없음", "ok")),
+      h("div", { className: "big" }, num(deposit) ? `보증금 ${won(num(deposit))}` : `보증금 ${deposit || "-"}`, rent && h("small", {}, num(rent) ? `월세 ${won(num(rent))}` : rent.replace("(월)", "월세 "))),
+      pairs([["점유", pick(o, "점유").replace(/\n/g, " ")], ...pick(o, "전입").split("\n").map((l) => l.split(/:\s*/)).filter((p) => p.length === 2), ["기간·비고", pick(o, "비고")]]));
+  });
+  return [cards.length ? h("ul", { className: "cards" }, cards) : h("p", { className: "hint" }, "조사된 임차인이 없습니다."), 글.map(([k, t]) => block(k.replace("현황조사서 ", ""), h("p", { className: "long" }, t)))];
+}
+function registryCards(sec) {
+  return h("ul", { className: "cards" }, grid(sec).줄.map((o) => h("li", {},
+    h("div", { className: "line" }, h("strong", {}, pick(o, "권리소유", "권리종류", "권리")), fateTag(pick(o, "인수", "소멸"))),
+    h("div", {}, h("small", {}, pick(o, "성립일자", "접수", "일자")), " ", pick(o, "권리자")),
+    num(pick(o, "금액")) ? h("div", { className: "big" }, won(num(pick(o, "금액")))) : null,
+    pick(o, "비고") && h("small", {}, pick(o, "비고").replace(/\n/g, " · ")))));
+}
+function dividendCards(sec) {
+  return h("ul", { className: "cards" }, grid(sec).줄.map((o) => h("li", { className: /합계/.test(pick(o, "권리")) ? "sum" : "" },
+    h("div", { className: "line" }, h("strong", {}, o["권리"], o["권리자"] ? ` · ${o["권리자"]}` : ""), fateTag(pick(o, "소멸여부"))),
+    pairs([["받을 돈", num(pick(o, "채권액")) ? won(num(pick(o, "채권액"))) : ""], ["배당", num(pick(o, "배당금")) ? won(num(pick(o, "배당금"))) : pick(o, "배당금")], ["못 받는 돈", num(pick(o, "미수금")) ? won(num(pick(o, "미수금"))) : ""]]))));
+}
+function appraisalCards(sec) {
+  const { 줄, 글 } = grid(sec), groups = [];
+  for (const o of 줄) {
+    if (!groups.length || o._new.includes("목록")) groups.push({ name: o["목록"], addr: pick(o, "주소"), price: pick(o, "감정가"), memo: pick(o, "비고"), rows: [] });
+    groups.at(-1).rows.push([pick(o, "구조").replace(/\n/g, " ").replace(/,?\.{3}$/, ""), pick(o, "면적").replace(/\n/g, " ")]);
+  }
+  return [h("ul", { className: "cards" }, groups.map((g) => h("li", {},
+    h("div", { className: "line" }, h("strong", {}, g.name.replace(/\n/g, " ")), h("span", {}, won(num(g.price.split("\n")[0])))),
+    h("table", {}, h("tbody", {}, g.rows.map(([a, b]) => h("tr", {}, h("td", {}, a), h("td", { className: "r" }, b))))),
+    g.memo && h("small", {}, g.memo.replace(/\n/g, " · "))))), 글.map(([k, t]) => block(k, h("p", { className: "long" }, t)))];
+}
+function simpleTable(heads, rows) {
+  return h("div", { className: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, heads.map((x) => h("th", {}, x)))), h("tbody", {}, rows.map((r) => h("tr", {}, r.map((v, i) => h("td", { className: i ? "r" : "" }, v)))))));
+}
+function generic(sec) {
+  const g = grid(sec), p = kv(sec);
+  return block(sec.제목, sec.글 && h("p", { className: "long" }, sec.글), p.length ? pairs(p) : null,
+    !p.length && g.줄.map((o) => h("div", { className: "box" }, pairs(Object.entries(o).filter(([k]) => k !== "_new")))), !p.length && g.글.map(([k, t]) => h("p", { className: "long" }, k && h("b", {}, k + " "), t)));
 }
 
-function caseCard(c) {
-  const k = keyOf(c), x = info(c), i = x.main, s = c.정보, isOpen = open.has(k);
-  const pct = i && i.감정가 && i.최저가 ? Math.round(i.최저가 * 100 / i.감정가) : 0;
-  const head = h("button", { className: "head", type: "button", "aria-expanded": String(isOpen), onclick: () => { isOpen ? open.delete(k) : open.add(k); render(); } }, leaf(x),
-    h("div", {},
-      h("div", { className: "who" }, `${k}${i ? " · " + i.상태.replace("(진행)", "") : ""}${s?.정지 ? " · " + s.정지 : ""}${x.items.length > 1 ? ` · 물건 ${x.items.length}개` : ""}`),
-      c.메모 && h("div", { className: "memo" }, c.메모),
-      i && h("div", { className: "addr" }, i.주소.at(-1) || "주소 없음"),
-      c.마이옥션 && myChips(c.마이옥션),
-      c.오류 && h("div", { className: "err" }, c.오류),
-      i && i.최저가 ? [h("div", { className: "price" }, h("span", {}, "최저가"), h("strong", {}, won(i.최저가)), h("span", {}, `${pct ? `감정가의 ${pct}% · ` : ""}보증금 ${won(i.최저가 * Number(i.보증금률) / 100)}`)),
-        pct ? h("progress", { className: "bar", max: 100, value: Math.min(pct, 100), "aria-label": `감정가 대비 ${pct}%` }) : null] : null));
-  const el = h("article", { className: "case" }, head);
-  if (!isOpen) return el;
-  const body = h("div", { className: "body" });
-  if (s) {
-    body.append(...x.items.flatMap((it) => itemBlock(it, x.items.length > 1, s.기일결과)).filter(Boolean));
-    body.append(myBlock(c));
-    body.append(h("h3", {}, "사건 정보"), h("dl", {}, h("dt", {}, "법원"), h("dd", {}, `${s.법원명} ${s.담당}`), h("dt", {}, "전화"), h("dd", {}, s.전화 || "-"),
-      h("dt", {}, "사건명"), h("dd", {}, s.사건명 || "-"), h("dt", {}, "개시결정"), h("dd", {}, day(s.개시결정)), h("dt", {}, "배당요구종기"), h("dd", {}, day(s.배당요구종기)), h("dt", {}, "청구금액"), h("dd", {}, full(s.청구금액))));
-    body.append(h("h3", {}, "변동 기록"), h("ul", { className: "log" }, [...(c.기록 || [])].reverse().map((r) => h("li", {}, h("time", {}, r.날짜), r.내용))));
-  }
-  const act = (btn, cmd, label) => async () => {
-    btn.disabled = true;
-    try { await send([cmd], label); } catch (e) { toast(e.message); btn.disabled = false; }
-  };
+function alerts(c, it) {
+  const s = it?.요약 || {}, out = [];
+  if (c.정보?.정지) out.push(["bad", c.정보.정지]);
+  for (const t of s.특수 || []) out.push(["bad", t + " 관련 물건"]);
+  if (s.예상인수) out.push(["bad", `낙찰자가 떠안을 예상 금액 ${won(s.예상인수)}`]);
+  if (s.대항력) out.push(["warn", `대항력 있는 임차인 ${s.대항력}명 (전체 ${s.임차인}명)`]);
+  const unknown = it ? grid(secOf(it, "임차인")).줄.filter((o) => /미상/.test(pick(o, "보증금").split("\n")[0])).length : 0;
+  if (unknown) out.push(["warn", `보증금을 모르는 임차인 ${unknown}명 — 떠안을 돈이 더 클 수 있음`]);
+  return out.length ? h("ul", { className: "alerts" }, out.map(([cls, t]) => h("li", { className: cls }, t))) : null;
+}
+
+function tabsFor(c, it, x) {
+  const s = c.정보, k = keyOf(c), T = [];
+  const used = new Set(["변호사", "권리분석", "진행일정", "매각일정", "감정평가현황", "건축물현황", "임차인", "등기부", "배당", "주의사항", "지역분석", "낙찰사례", "낙찰통계", "명도비용", "사건기본정보"]);
+  const S = (t) => it && secOf(it, t), basic = it ? kv(S("사건기본정보")).filter(([a]) => !/감정가|최저가|입찰보증금|소재지/.test(a)) : [];
+  T.push(["기본", () => [
+    block("물건 정보", basic.length ? pairs(basic) : null, x.main?.주소.length > 1 ? pairs([["주소", x.main.주소.join("\n")]]) : null),
+    block("주의할 점", x.main?.비고 && h("p", { className: "long" }, x.main.비고), S("주의사항") && pairs(kv(S("주의사항")).filter(([a]) => a !== "주의사항"))),
+    s && block("법원", pairs([["법원", `${s.법원명} ${s.담당}`], ["전화", s.전화], ["사건명", s.사건명], ["개시결정", day(s.개시결정)], ["배당요구종기", day(s.배당요구종기)], ["청구금액", Number(s.청구금액) ? full(s.청구금액) : ""]])),
+    it && it.섹션.filter((z) => ![...used].some((u) => z.제목.includes(u))).map(generic)]]);
+  if (it && (S("변호사") || S("권리분석") || S("배당"))) T.push(["권리분석", () => [
+    S("변호사") && block("변호사 검토의견", h("div", { className: "opinion" }, opinion(S("변호사").글))),
+    S("권리분석") && block(S("권리분석").제목, S("권리분석").글 && h("p", { className: "long" }, S("권리분석").글), kv(S("권리분석")).map(([a, b]) => [h("h4", {}, a), h("p", { className: "long" }, b.replace(/\n/g, " "))])),
+    S("배당") && block("예상배당표", dividendCards(S("배당")))]]);
+  if (it && S("임차인")) T.push(["임차인", () => [S("임차인").참고 && h("p", { className: "hint" }, S("임차인").참고.replace(/^\[|\]$/g, "")), tenantCards(it)]]);
+  const regs = it ? it.섹션.filter((z) => z.제목.includes("등기부")) : [];
+  if (regs.length) T.push(["등기", () => regs.map((z) => block(z.제목, z.참고 && h("p", { className: "hint" }, z.참고.replace(/^\[|\]$/g, "")), registryCards(z)))]);
+  if (it && (S("감정평가현황") || S("건축물현황"))) T.push(["감정·건물", () => [S("감정평가현황") && block("감정평가", appraisalCards(S("감정평가현황"))), S("건축물현황") && block("건축물 현황", pairs(kv(S("건축물현황"))))]]);
+  T.push(["일정", () => {
+    const sale = it ? grid(S("매각일정")).줄 : [], steps = it ? grid(S("진행일정")).줄 : [];
+    return [sale.length ? block("매각일정", simpleTable(["기일", "최저가", "비율", "결과"], sale.map((o) => [pick(o, "매각기일"), won(num(pick(o, "최저가"))), pick(o, "비율"), pick(o, "상태")]))) : null,
+      s?.기일결과.length ? block("법원 기일 결과", simpleTable(["기일", "결과"], s.기일결과.map((r) => [day(r.날짜), r.결과]))) : null,
+      steps.length ? block("진행일정", simpleTable(["진행", "날짜"], steps.map((o) => [o["진행"] || pick(o, "진행"), o["날짜"] || pick(o, "날짜")]))) : null];
+  }]);
+  if (it && (S("지역분석") || S("낙찰사례"))) T.push(["주변", () => [
+    S("지역분석") && block("지역", pairs(kv(S("지역분석")))),
+    S("낙찰사례") && block("인근 낙찰사례", h("ul", { className: "cards" }, grid(S("낙찰사례")).줄.map((o) => { const [d1, no] = pick(o, "입찰일").split("\n"), [a, b] = pick(o, "감정가").split("\n"), [p, q] = pick(o, "매각").split("\n"); return h("li", {}, h("div", { className: "line" }, h("strong", {}, pick(o, "물건")), null), h("div", { className: "big" }, won(num(p)), h("small", {}, q || "")), h("small", {}, `${d1 || ""} ${no || ""} · 감정가 ${won(num(a))} · 최저가 ${won(num(b))}`)); }))),
+    S("낙찰통계") && block("인근 낙찰통계", simpleTable(["기간", "건수", "평균 감정가", "평균 낙찰가", "유찰"], grid(S("낙찰통계")).줄.map((o) => [pick(o, "기간"), pick(o, "물건수"), won(num(pick(o, "평균감정가"))), won(num(pick(o, "평균낙찰가"))), pick(o, "유찰")]))),
+    S("명도비용") && block("예상 명도비용", pairs(kv(S("명도비용"))))]]);
+  T.push(["기록", () => [block("변동 기록", h("ul", { className: "log" }, [...(c.기록 || [])].reverse().map((r) => h("li", {}, h("time", {}, r.날짜), r.내용)))), manage(c, k)]]);
+  return T;
+}
+function manage(c, k) {
+  const act = (btn, cmd, label) => async () => { btn.disabled = true; try { await send([cmd], label); } catch (e) { toast(e.message); btn.disabled = false; } };
   const edit = h("button", { className: "small", type: "button", onclick: () => {
     const v = prompt("메모", c.메모 || "");
     if (v === null || v.trim() === (c.메모 || "")) return;
     act(edit, `메모 ${k} ${v.replace(/\s+/g, " ").trim().slice(0, 200)}`.trim(), `${k} 메모 고치는 중`)();
-  } }, "메모 고치기");
+  } }, c.메모 ? "메모 고치기" : "메모 쓰기");
   const del = h("button", { className: "small danger", type: "button", onclick: () => {
-    if (confirm(`${k}을(를) 목록에서 지울까요? 변동 기록도 함께 지워집니다.`)) act(del, `삭제 ${k}`, `${k} 삭제 중`)();
-  } }, "삭제");
-  body.append(h("div", { className: "acts" }, h("a", { className: "btn", target: "_blank", rel: "noopener noreferrer", href: c.마이옥션?.물건[0]?.주소 || "http://www.my-auction.co.kr/" }, "마이옥션 열기"), edit, del));
-  el.append(body);
-  return el;
+    if (confirm(`${k}을(를) 목록에서 지울까요? 변동 기록과 저장한 서류도 함께 지워집니다.`)) act(del, `삭제 ${k}`, `${k} 삭제 중`)();
+  } }, "이 사건 삭제");
+  return h("div", { className: "acts" }, edit, del);
+}
+
+const DOC_ORDER = ["등기부(건물)", "등기부(토지)", "건축물대장", "감정평가서", "물건사진", "매각물건명세서", "현황조사서"];
+function docGrid(k, n, it) {
+  return h("div", { className: "docs" }, DOC_ORDER.map((name) => {
+    const doc = name === "물건사진" ? (it.사진.length ? { 쪽: it.사진, 단위: "장" } : null) : (it.서류 || []).find((d) => d.이름 === name);
+    const count = doc?.쪽 ? `${doc.쪽.length}${doc.단위 || "쪽"}` : doc ? "보기" : "없음";
+    return h("button", { type: "button", className: "doc", disabled: !doc, onclick: () => go({ type: "doc", key: k, n, name }) }, h("b", {}, name.replace("(", " ").replace(")", "")), h("small", {}, count));
+  }));
+}
+function mapLinks(addr, site) {
+  const q = encodeURIComponent(addr), a = (t, href, cls) => h("a", { className: `btn ${cls}`, href, target: "_blank", rel: "noopener noreferrer" }, t);
+  return h("div", { className: "maps" }, addr && a("네이버지도", `https://map.naver.com/p/search/${q}`, "naver"), addr && a("카카오맵", `https://map.kakao.com/link/search/${q}`, "kakao"), a("마이옥션", site, ""));
+}
+const header = (title, right) => h("header", { className: "bar" }, h("button", { className: "back", type: "button", onclick: back, "aria-label": "뒤로" }, "‹"), h("strong", {}, title), right || h("span"));
+
+function heroPhotos(k, n, it) {
+  const count = h("span", { className: "count" }, `1 / ${it.사진.length}`);
+  const strip = h("div", { className: "strip", onscroll: () => { count.textContent = `${Math.round(strip.scrollLeft / strip.clientWidth) + 1} / ${it.사진.length}`; } },
+    it.사진.map((name) => h("button", { type: "button", className: "shot", "aria-label": "사진 크게 보기", onclick: () => go({ type: "doc", key: k, n, name: "물건사진" }) }, lazyImg(name, "물건 사진"))));
+  return h("div", { className: "hero" }, strip, count);
+}
+
+function caseView() {
+  const c = findCase(view.key);
+  if (!c) { view = { type: "list" }; return listView(); }
+  const k = view.key, x = info(c), i = x.main, n = view.n || 0;
+  const my = c.마이옥션 && myCache.get(k + c.마이옥션.저장일 + (board.확인시각 || ""));
+  if (c.마이옥션 && !my) loadMy(c).then(() => { if (view.type === "case" && view.key === k) render(); }).catch((e) => toast(e.message));
+  const it = my?.물건[n] || null, pct = i && i.감정가 && i.최저가 ? Math.round(i.최저가 * 100 / i.감정가) : 0;
+  const fails = c.정보 ? (it ? grid(secOf(it, "매각일정")).줄.filter((o) => /유찰/.test(pick(o, "상태"))).length : 0) : 0;
+  const addr = i?.주소[0] || "", T = tabsFor(c, it, x), cur = Math.max(0, T.findIndex(([t]) => t === (view.tab || "기본")));
+  const body = h("div", { className: "tabbody" }, T[cur][1]());
+  const tabs = h("nav", { className: "tabs" }, T.map(([t], j) => h("button", { type: "button", className: j === cur ? "on" : "", "aria-current": j === cur ? "true" : undefined, onclick: () => {
+    view = { ...view, tab: t }; history.replaceState(view, ""); const top = tabs.getBoundingClientRect().top; render();
+    const now = document.querySelector(".tabs"); if (now && top < 60) scrollTo(0, now.offsetTop - 52);
+  } }, t)));
+  return [header(k, x.ended ? tag("종료", "") : x.n !== null ? tag(dtext(x.n), x.n <= 7 ? "bad" : "blue") : h("span")),
+    my?.물건.length > 1 && h("div", { className: "pickitem" }, my.물건.map((m, j) => h("button", { type: "button", className: "small" + (j === n ? " on" : ""), onclick: () => { view = { ...view, n: j }; history.replaceState(view, ""); render(); } }, `물건 ${j + 1}`))),
+    it?.사진.length ? heroPhotos(k, n, it) : null,
+    h("div", { className: "summary" },
+      h("div", { className: "line" }, it?.요약.종류 ? tag(it.요약.종류, "blue") : null, i ? tag(i.상태.replace("(진행)", ""), "") : null, x.ended ? tag(x.ended, "bad") : null),
+      h("h1", {}, addr || k), c.메모 && h("p", { className: "memo" }, c.메모),
+      it && (it.요약.건물평 || it.요약.토지평) ? h("p", { className: "area" }, [it.요약.건물평 && `건물 ${it.요약.건물평}평`, it.요약.토지평 && `토지 ${it.요약.토지평}평`].filter(Boolean).join(" · ")) : null,
+      i ? h("div", { className: "prices" },
+        h("div", {}, h("span", {}, "감정가"), h("s", {}, won(i.감정가))),
+        h("div", { className: "now" }, h("span", {}, "최저가"), h("strong", {}, won(i.최저가)), pct ? tag(`${pct}%`, "bad") : null),
+        pct ? h("progress", { className: "pct", max: 100, value: Math.min(100, pct), "aria-label": `감정가의 ${pct}%` }) : null,
+        h("div", { className: "cells" },
+          h("div", {}, h("small", {}, "입찰일"), h("b", {}, i.기일 ? day(i.기일).replace(/^\d{4}\./, "") + hm(i.시각) : "미정")),
+          h("div", {}, h("small", {}, `보증금 ${i.보증금률}%`), h("b", {}, i.최저가 ? won(i.최저가 * Number(i.보증금률) / 100) : "-")),
+          h("div", {}, h("small", {}, "유찰"), h("b", {}, it ? `${fails}회` : i.상태 === "유찰" ? "있음" : "-")))) : null,
+      c.오류 && h("p", { className: "err" }, c.오류)),
+    alerts(c, it),
+    it ? docGrid(k, n, it) : h("p", { className: "hint pad" }, c.마이옥션 ? "마이옥션 정보를 불러오는 중…" : "서류와 권리분석은 PC에서 ‘마이옥션 저장’을 실행하면 나타납니다."),
+    mapLinks(addr, it?.주소 || c.마이옥션?.물건[0]?.주소 || "http://www.my-auction.co.kr/"),
+    tabs, body,
+    my && h("p", { className: "hint pad" }, `마이옥션 정보는 ${my.저장일} 기준입니다. 입찰 전에는 법원 서류를 직접 확인하세요.`)];
+}
+
+function docView() {
+  const c = findCase(view.key), my = c?.마이옥션 && myCache.get(view.key + c.마이옥션.저장일 + (board.확인시각 || ""));
+  if (!my) { if (c?.마이옥션) loadMy(c).then(render).catch((e) => toast(e.message)); return [header(view.name || ""), h("p", { className: "hint pad" }, "불러오는 중…")]; }
+  const it = my.물건[view.n || 0], isPhoto = view.name === "물건사진";
+  const doc = isPhoto ? { 쪽: it.사진 } : (it.서류 || []).find((d) => d.이름 === view.name);
+  if (!doc) return [header(view.name), h("p", { className: "hint pad" }, "서류가 없습니다.")];
+  if (doc.섹션) return [header(view.name), h("div", { className: "tabbody" }, doc.섹션.map(generic))];
+  const total = doc.쪽.length;
+  return [header(view.name, tag(`${total}${isPhoto ? "장" : "쪽"}`, "")), h("div", { className: isPhoto ? "pages photos" : "pages" },
+    doc.쪽.map((name, j) => h("figure", {}, lazyImg(name, `${view.name} ${j + 1}`, isPhoto ? "" : "sheet"), h("figcaption", {}, `${j + 1} / ${total}`))))];
+}
+
+// ---------- 화면: 목록 ----------
+function caseCard(c) {
+  const k = keyOf(c), x = info(c), i = x.main, m = c.마이옥션?.물건[0], s = m?.요약 || {};
+  const pct = i && i.감정가 && i.최저가 ? Math.round(i.최저가 * 100 / i.감정가) : 0;
+  const badge = x.ended ? tag("종료", "") : x.n === null ? tag("기일 미정", "") : tag(dtext(x.n), x.n <= 7 ? "bad" : "blue");
+  return h("button", { type: "button", className: "card", onclick: () => go({ type: "case", key: k }) },
+    h("div", { className: "thumb" }, m?.사진?.[0] ? lazyImg(m.사진[0], "") : h("span", { className: "nophoto" }, c.법원), badge),
+    h("div", { className: "cbody" },
+      h("div", { className: "who" }, `${k}${s.종류 ? " · " + s.종류 : ""}`),
+      c.메모 && h("div", { className: "memo" }, c.메모),
+      h("div", { className: "addr" }, i?.주소[0] || ""),
+      c.오류 && h("div", { className: "err" }, c.오류),
+      i?.최저가 ? h("div", { className: "price" }, h("strong", {}, won(i.최저가)), pct ? h("span", {}, `${pct}%`) : null) : null,
+      i?.기일 ? h("div", { className: "when" }, `${day(i.기일)}${hm(i.시각)} 입찰 · ${i.상태.replace("(진행)", "")}`) : null,
+      h("div", { className: "chips" }, (s.특수 || []).map((t) => tag(t, "warn")), s.예상인수 ? tag(`인수 예상 ${won(s.예상인수)}`, "bad") : s.대항력 ? tag(`대항력 ${s.대항력}명`, "warn") : null)));
 }
 
 function failNote(f) {
@@ -396,10 +541,9 @@ function failNote(f) {
     }), h("div", { className: "acts" }, h("button", { className: "small", type: "button", onclick: close }, "닫기")));
 }
 
-function render() {
-  if (!board) return;
-  const y = scrollY, at = board.확인시각 ? new Date(board.확인시각) : null;
-  const age = at ? (Date.now() - at) / 3600e3 : 0;
+let adding = false;
+function listView() {
+  const at = board.확인시각 ? new Date(board.확인시각) : null, age = at ? (Date.now() - at) / 3600e3 : 0;
   const cases = board.사건.map((c) => ({ c, x: info(c) })).sort((a, b) => (a.x.n ?? 1e9) - (b.x.n ?? 1e9));
   const groups = [
     ["7일 안에 입찰", cases.filter(({ x }) => x.n !== null && x.n <= 7)],
@@ -413,9 +557,11 @@ function render() {
     now.disabled = true;
     try { await send(["지금 확인"], "법원 사이트 전체 확인 중"); } catch (e) { toast(e.message); now.disabled = false; }
   } }, "지금 확인");
-  $app.replaceChildren(
+  const showAdd = adding || !cases.length;
+  return [
     h("div", { className: "top" }, h("div", {}, h("h1", {}, "내 경매"), h("small", {}, at ? `${at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" })} 확인 · ${cases.length}건` : "아직 확인 전")), now),
-    addForm(),
+    cases.length ? h("button", { className: "addbtn", type: "button", "aria-expanded": String(showAdd), onclick: () => { adding = !adding; render(); } }, showAdd ? "등록 닫기" : "+ 사건 등록") : "",
+    showAdd ? addForm() : "",
     age > 30 ? h("p", { className: "note bad" }, `${Math.floor(age / 24)}일 넘게 새로 확인되지 않았습니다. '지금 확인'을 눌러 보세요.`) : "",
     ...(board.안내 || []).map((t) => h("p", { className: "note bad" }, t)),
     ...(board.오류줄 || []).map((t) => h("p", { className: "note" }, `읽지 못한 줄: ${t}`)),
@@ -427,11 +573,22 @@ function render() {
     cases.length ? "" : h("p", { className: "note" }, "아직 등록한 사건이 없습니다. 위에 사건번호를 넣어 보세요."),
     h("div", { className: "foot" }, h("div", { className: "acts" },
       h("button", { className: "small", type: "button", onclick: reload }, "새로고침"),
-      h("button", { className: "small", type: "button", onclick: () => { token = ""; aes = null; board = null; lockView(); } }, "잠그기"),
+      h("button", { className: "small", type: "button", onclick: () => { token = ""; aes = null; board = null; view = { type: "list" }; myCache.clear(); photoCache.clear(); lockView(); } }, "잠그기"),
       h("button", { className: "small", type: "button", onclick: reset }, "열쇠 지우기")),
-      h("p", {}, "매일 아침 7시쯤 법원경매 사이트를 확인합니다. 입찰 전에는 법원 공고와 매각물건명세서를 꼭 직접 확인하세요.")));
+      h("p", {}, "매일 아침 7시쯤 법원경매 사이트를 확인합니다. 입찰 전에는 법원 공고와 매각물건명세서를 꼭 직접 확인하세요."))];
+}
+
+function render() {
+  if (!board) return;
+  const y = scrollY, strip = document.querySelector(".strip")?.scrollLeft || 0, tabx = document.querySelector(".tabs")?.scrollLeft || 0;
+  const kids = view.type === "case" ? caseView() : view.type === "doc" ? docView() : listView();
+  $app.className = view.type + "view";
+  $app.replaceChildren(...kids.flat(3).filter((k) => k !== null && k !== undefined && k !== false && k !== ""));
+  const s2 = document.querySelector(".strip"), t2 = document.querySelector(".tabs");
+  if (s2) s2.scrollLeft = strip;
+  if (t2) t2.scrollLeft = tabx;
   scrollTo(0, y);
 }
 
-document.addEventListener("visibilitychange", () => { if (!document.hidden && board && !document.activeElement?.matches("input,textarea,select")) reload(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && board && view.type !== "doc" && !document.activeElement?.matches("input,textarea,select")) reload(); });
 store.get("auction.key") ? lockView() : setupView();
