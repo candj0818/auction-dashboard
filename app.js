@@ -2,8 +2,10 @@
 const OWNER = "candj0818", REPO = "auction-watch";
 const API = "https://api.github.com";
 const BASE = `${API}/repos/${OWNER}/${REPO}`;
-const KEY_PAGE = "https://github.com/settings/personal-access-tokens/new?" + new URLSearchParams({
-  name: "auction-dashboard", description: "내 경매 대시보드", target_name: OWNER, expires_in: "365", contents: "read", issues: "write" });
+// 열쇠 이름은 겹치면 안 되므로 만든 날짜·시각을 붙인다 (예: auction-dashboard-20261202-1405)
+const keyName = () => { const t = new Date(Date.now() + 9 * 3600e3).toISOString(); return `auction-dashboard-${t.slice(0, 10).replace(/-/g, "")}-${t.slice(11, 16).replace(":", "")}`; };
+const KEY_PAGE = () => "https://github.com/settings/personal-access-tokens/new?" + new URLSearchParams({
+  name: keyName(), description: "내 경매 대시보드", target_name: OWNER, expires_in: "365", contents: "read", issues: "write" });
 const COURTS = {
   "서울": ["서울중앙", "서울동부", "서울서부", "서울남부", "서울북부"],
   "경기·인천": ["의정부", "고양", "남양주", "인천", "부천", "수원", "성남", "여주", "평택", "안산", "안양"],
@@ -158,7 +160,7 @@ function setupView(msg = "") {
     } },
       h("p", {}, "처음 한 번만 깃허브 열쇠를 넣으면 됩니다. 열쇠는 이 기기에만, 아래 암호로 잠가서 보관합니다."),
       h("ol", { className: "steps" },
-        h("li", {}, h("a", { href: KEY_PAGE, target: "_blank", rel: "noopener noreferrer" }, "열쇠 만들기 화면 열기"), " (깃허브 로그인 필요)"),
+        h("li", {}, h("a", { href: KEY_PAGE(), target: "_blank", rel: "noopener noreferrer" }, "열쇠 만들기 화면 열기"), " (깃허브 로그인 필요)"),
         h("li", {}, "Repository access에서 ", h("b", {}, "Only select repositories → auction-watch"), " 하나만 고르기"),
         h("li", {}, "Permissions가 ", h("b", {}, "Contents: Read-only, Issues: Read and write"), " 인지 보기"),
         h("li", {}, "Generate token을 누르고 나온 열쇠를 복사해 아래에 붙이기")),
