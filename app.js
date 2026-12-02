@@ -391,7 +391,6 @@ function generic(sec) {
 const WORDS = [
   ["bad", /유치권/, "유치권 신고가 있습니다", "공사대금 등을 받을 때까지 점유할 수 있어 낙찰자가 떠안을 수 있습니다."],
   ["bad", /법정지상권/, "법정지상권 문제가 있습니다", "땅과 건물 주인이 달라질 수 있습니다. 지료를 내거나 철거·소송 위험이 있습니다."],
-  ["bad", /위반\s*건축|위반건/, "위반건축물로 등재돼 있습니다", "이행강제금, 대출 제한, 영업 인허가 문제가 생길 수 있습니다."],
   ["bad", /지분\s*(매각|경매)|공유지분/, "지분만 파는 사건입니다", "물건 전체를 쓸 수 없고 다른 공유자와 협의가 필요합니다."],
   ["bad", /대지권\s*미등기|대지권\s*없음/, "대지권 문제가 있습니다", "땅에 대한 권리를 따로 확인해야 합니다."],
   ["bad", /토지\s*별도\s*등기/, "토지 별도등기가 있습니다", "토지에 남는 권리를 떠안을 수 있습니다."],
@@ -426,6 +425,10 @@ function risks(c, it) {
     ...(it ? it.섹션.flatMap((z) => [z.글, ...(z.표 || []).flat(2).map((x) => x.t)]) : []),
     ...(it?.서류 || []).flatMap((d) => [...(d.글자 || []), ...(d.섹션 || []).flatMap((z) => [z.글, ...(z.표 || []).flat(2).map((x) => x.t)])])].filter(Boolean).join("\n");
   const plain = text.replace(/[^\n]*(권리\s*또는\s*가처분으로|가등기담보권|대항요건을\s*먼저\s*갖춘|소멸되지\s*아니하는\s*것|미등기건물\s*등이\s*있을)[^\n]*/g, ""); // 매각물건명세서 양식 문구
+  // 위반건축물: 해제 기록이 있으면 '이력'으로 낮춘다 (건축물대장 변동사항)
+  const viol = (plain.match(/위반\s*건축|위반건/g) || []).length, freed = /위반\s*건축\s*물?\s*해\s*제|위반건축물해제/.test(plain.replace(/\s+/g, ""));
+  if (viol && freed) push("info", "위반건축물 이력 있음(해제 기록 있음)", "건축물대장 변동사항에서 등재와 해제를 함께 확인하세요. 해제 뒤 다시 등재됐는지는 최신 대장으로 확인하세요.");
+  else if (viol) push("warn", "위반건축물 기록이 있습니다", "지금도 위반인지, 해제됐는지 건축물대장 변동사항을 확인하세요(분석 탭에 판단이 있으면 그쪽이 더 정확합니다). 위반 중이면 이행강제금·대출 제한·영업 문제가 생길 수 있습니다.");
   for (const [lv, re, t, d] of WORDS) if (re.test(plain)) push(lv, t, d);
   if (/공유물\s*분할/.test(c.정보?.사건명 || "")) push("info", "공유물분할을 위한 경매입니다", "근저당 없이 개시결정이 기준이 되는 경우가 많아, 오래된 임차인의 대항력이 넓게 인정될 수 있습니다.");
   const fails = (c.정보?.기일결과 || []).filter((r) => r.결과 === "유찰").length;
@@ -441,11 +444,52 @@ function riskBlock(c, it) {
   return block("조심할 점 (자동 정리)", list.length ? h("ul", { className: "risks" }, list.map(([lv, t, d]) => h("li", { className: lv }, h("b", {}, t), d && h("p", {}, d))))
     : h("p", { className: "hint" }, "자료에서 찾은 위험 신호는 없습니다."),
     h("h4", {}, "입찰 전에 직접 확인할 것"), h("ul", { className: "checks" }, CHECKS.map((t) => h("li", {}, t))),
-    h("p", { className: "hint" }, "자료의 낱말과 표를 보고 자동으로 찾은 것입니다. 빠지거나 틀릴 수 있으니 원문 서류를 꼭 확인하세요."));
+    h("p", { className: "hint" }, "자료의 낱말과 표를 보고 자동으로 찾은 것입니다. 빠지거나 틀릴 수 있습니다. 서류를 직접 읽은 판단은 ‘분석’ 탭을 보세요."));
 }
 function alerts(c, it) {
   const list = risks(c, it).filter(([lv]) => lv !== "info").slice(0, 4);
   return list.length ? h("ul", { className: "alerts" }, list.map(([lv, t]) => h("li", { className: lv }, t))) : null;
+}
+
+/** Claude 분석 보고서(마크다운: ##, -, **)를 안전하게 그린다. (근거 서류 몇 쪽)은 누르면 그 쪽으로 간다. */
+const anCache = new Map();
+const DOC_NAMES = { "매각물건명세서": "매각물건명세서", "건축물대장": "건축물대장", "감정평가서": "감정평가서", "등기부(건물)": "등기부(건물)", "등기부(토지)": "등기부(토지)", "건물 등기부": "등기부(건물)", "토지 등기부": "등기부(토지)", "등기부": "등기부(건물)" };
+function inline(text, k, n) {
+  const out = [];
+  const re = /\*\*(.+?)\*\*|\(([^()]*?(매각물건명세서|건축물대장|감정평가서|등기부\(건물\)|등기부\(토지\)|건물 등기부|토지 등기부|등기부)\s*(\d+)쪽[^()]*)\)/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    if (m[1]) out.push(h("b", {}, m[1]));
+    else {
+      const name = DOC_NAMES[m[3]], page = Number(m[4]) - 1;
+      out.push(h("button", { type: "button", className: "cite", onclick: () => go({ type: "doc", key: k, n, name, page }) }, m[2]));
+    }
+    last = re.lastIndex;
+  }
+  out.push(text.slice(last));
+  return out;
+}
+function markdown(md, k, n) {
+  const blocks = [];
+  let cur = null, list = null;
+  for (const raw of md.split("\n")) {
+    const line = raw.trimEnd();
+    if (/^##\s/.test(line)) { cur = h("section", { className: "block" }, h("h3", {}, line.replace(/^##\s+/, ""))); blocks.push(cur); list = null; continue; }
+    if (!cur) { cur = h("section", { className: "block" }); blocks.push(cur); }
+    if (/^\s*[-*]\s+/.test(line)) {
+      if (!list) { list = h("ul", { className: "md" }); cur.append(list); }
+      list.append(h("li", { className: /^\s{2,}/.test(line) ? "sub" : "" }, inline(line.replace(/^\s*[-*]\s+/, "").replace(/^\[ \]\s*/, "☐ "), k, n)));
+    } else if (line.trim()) { list = null; cur.append(h("p", {}, inline(line.replace(/^>\s*/, ""), k, n))); } else list = null;
+  }
+  return blocks;
+}
+function analysisTab(c) {
+  const k = keyOf(c), my = c.마이옥션, ver = k + (my?.분석 || "");
+  if (!my?.분석) return [block("Claude 분석", h("p", { className: "hint" }, my ? "분석을 준비하고 있습니다. PC가 켜져 있으면 곧 나타납니다." : "마이옥션 서류를 받으면 PC에서 Claude가 서류를 읽고 분석을 씁니다."))];
+  if (anCache.has(ver)) return markdown(anCache.get(ver), k, view.n || 0);
+  api(fileUrl(`마이옥션/${c.법원}_${c.번호}_분석.md`), { raw: true }).then((t) => { anCache.set(ver, t); if (view.type === "case" && view.key === k) render(); }).catch((e) => toast(e.message));
+  return [h("p", { className: "hint pad" }, "분석을 불러오는 중…")];
 }
 
 /** 시세 탭: 감정평가서 속 시세 근거 쪽, 감정가 단가, 인근 낙찰, 실거래가 조회 링크 */
@@ -535,6 +579,7 @@ function tabsFor(c, it, x) {
   const s = c.정보, k = keyOf(c), T = [];
   const used = new Set(["변호사", "권리분석", "진행일정", "매각일정", "감정평가현황", "건축물현황", "임차인", "등기부", "배당", "주의사항", "지역분석", "낙찰사례", "낙찰통계", "명도비용", "사건기본정보"]);
   const S = (t) => it && secOf(it, t), basic = it ? kv(S("사건기본정보")).filter(([a]) => !/감정가|최저가|입찰보증금|소재지/.test(a)) : [];
+  if (c.마이옥션) T.push(["분석", () => analysisTab(c)]);
   T.push(["기본", () => [
     riskBlock(c, it),
     block("물건 정보", basic.length ? pairs(basic) : null, x.main?.주소.length > 1 ? pairs([["주소", x.main.주소.join("\n")]]) : null),
@@ -607,7 +652,7 @@ function caseView() {
   if (c.마이옥션 && !my) loadMy(c).then(() => { if (view.type === "case" && view.key === k) render(); }).catch((e) => toast(e.message));
   const it = my?.물건[n] || null, pct = i && i.감정가 && i.최저가 ? Math.round(i.최저가 * 100 / i.감정가) : 0;
   const fails = c.정보 ? (it ? grid(secOf(it, "매각일정")).줄.filter((o) => /유찰/.test(pick(o, "상태"))).length : 0) : 0;
-  const addr = i?.주소[0] || "", T = tabsFor(c, it, x), cur = Math.max(0, T.findIndex(([t]) => t === (view.tab || "기본")));
+  const addr = i?.주소[0] || "", T = tabsFor(c, it, x), cur = Math.max(0, T.findIndex(([t]) => t === (view.tab || (c.마이옥션?.분석 ? "분석" : "기본"))));
   const body = h("div", { className: "tabbody" }, T[cur][1]());
   const tabs = h("nav", { className: "tabs" }, T.map(([t], j) => h("button", { type: "button", className: j === cur ? "on" : "", "aria-current": j === cur ? "true" : undefined, onclick: () => {
     view = { ...view, tab: t }; history.replaceState(view, ""); const top = tabs.getBoundingClientRect().top; render();
@@ -733,7 +778,10 @@ function render() {
   if (jump !== null) {
     view.jumped = true; history.replaceState(view, "");
     const fig = document.querySelectorAll(".pages figure")[jump];
-    if (fig) requestAnimationFrame(() => fig.scrollIntoView());
+    if (fig) { // 앞쪽 그림이 늦게 뜨며 위치가 밀리므로, 앞쪽을 먼저 불러오고 몇 번 다시 맞춘다
+      document.querySelectorAll(".pages img").forEach((im, j) => { if (j <= jump) { watcher.unobserve(im); photo(im.dataset.name).then((u) => { im.src = u; im.classList.add("on"); }).catch(() => {}); } });
+      [0, 400, 1200, 2500].forEach((ms) => setTimeout(() => { if (view.type === "doc") fig.scrollIntoView(); }, ms));
+    }
   }
 }
 
