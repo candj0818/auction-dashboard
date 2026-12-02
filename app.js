@@ -178,7 +178,7 @@ function lockView() {
         const box = JSON.parse(store.get("auction.key"));
         aes = await derive(pw.value, unb64(box.salt));
         try { token = await unseal(box); } catch { throw new Error("암호가 맞지 않습니다."); }
-        await loadSeen(); await load(); render();
+        await loadSeen(); await loadCalcs(); await load(); render();
       } catch (x) {
         err.textContent = x.message; go.disabled = false; go.textContent = "열기"; pw.select();
       }
@@ -387,15 +387,148 @@ function generic(sec) {
     !p.length && g.줄.map((o) => h("div", { className: "box" }, pairs(Object.entries(o).filter(([k]) => k !== "_new")))), !p.length && g.글.map(([k, t]) => h("p", { className: "long" }, k && h("b", {}, k + " "), t)));
 }
 
+/** 사건 자료(법원·마이옥션)에서 위험 신호를 찾는다. [등급, 제목, 설명] 등급: bad 위험 / warn 주의 / info 참고 */
+const WORDS = [
+  ["bad", /유치권/, "유치권 신고가 있습니다", "공사대금 등을 받을 때까지 점유할 수 있어 낙찰자가 떠안을 수 있습니다."],
+  ["bad", /법정지상권/, "법정지상권 문제가 있습니다", "땅과 건물 주인이 달라질 수 있습니다. 지료를 내거나 철거·소송 위험이 있습니다."],
+  ["bad", /위반\s*건축|위반건/, "위반건축물로 등재돼 있습니다", "이행강제금, 대출 제한, 영업 인허가 문제가 생길 수 있습니다."],
+  ["bad", /지분\s*(매각|경매)|공유지분/, "지분만 파는 사건입니다", "물건 전체를 쓸 수 없고 다른 공유자와 협의가 필요합니다."],
+  ["bad", /대지권\s*미등기|대지권\s*없음/, "대지권 문제가 있습니다", "땅에 대한 권리를 따로 확인해야 합니다."],
+  ["bad", /토지\s*별도\s*등기/, "토지 별도등기가 있습니다", "토지에 남는 권리를 떠안을 수 있습니다."],
+  ["bad", /선순위\s*(전세권|가처분|가등기|임차인)/, "말소되지 않는 선순위 권리가 있습니다", "낙찰 뒤에도 남아 떠안을 수 있습니다."],
+  ["bad", /예고등기|가처분/, "가처분·예고등기가 보입니다", "소유권 다툼 등으로 낙찰이 뒤집힐 수 있습니다."],
+  ["bad", /분묘/, "분묘(무덤)가 있습니다", "분묘기지권 때문에 땅 사용이 제한될 수 있습니다."],
+  ["warn", /농지취득자격|농취증/, "농지취득자격증명이 필요합니다", "못 내면 보증금을 잃을 수 있습니다."],
+  ["warn", /맹지|도로\s*없음/, "길이 없는 땅일 수 있습니다", "건축·사용이 어렵습니다."],
+  ["warn", /권원\s*미상|소유자\s*미상/, "권리가 불분명한 설비·물건이 있습니다", "누구 것인지 다툼이 생길 수 있습니다."],
+  ["warn", /제시\s*외/, "등기 안 된 건물(제시외)이 있습니다", "매각에 포함되는지, 철거 대상인지 확인하세요."],
+  ["info", /일괄\s*매각/, "여러 부동산을 한꺼번에 팝니다", "일부만 살 수 없습니다."],
+];
+function risks(c, it) {
+  const out = [], s = it?.요약 || {}, push = (lv, t, d) => { if (!out.some((x) => x[1] === t)) out.push([lv, t, d]); };
+  if (c.정보?.정지) push("bad", c.정보.정지, "경매 절차가 멈춰 있습니다. 입찰 전에 진행 여부를 꼭 확인하세요.");
+  if (c.정보?.종국) push("info", `사건 종료: ${c.정보.종국}`, "");
+  // 임차인: 대항력 + 배당요구 여부로 떠안을 돈을 가늠한다
+  const ten = it ? grid(secOf(it, "임차인")).줄 : [];
+  let take = 0, unknown = 0;
+  for (const o of ten) {
+    if (!/^O/i.test(pick(o, "대항력"))) continue;
+    const dep = pick(o, "보증금").split("\n")[0], asked = /배당요구:\s*(있음|\d)/.test(pick(o, "전입")), name = pick(o, "임차인");
+    if (/미상/.test(dep) || !num(dep)) { unknown += 1; continue; }
+    if (!asked) { take += num(dep); push("bad", `${name}: 대항력 있고 배당요구 없음`, `보증금 ${won(num(dep))}을 낙찰자가 그대로 떠안습니다. 대신 그 임대차(월세)도 이어받습니다.`); }
+    else push("warn", `${name}: 대항력 있고 배당요구함`, "배당으로 다 못 받은 보증금은 낙찰자가 떠안습니다. 예상배당표를 보세요.");
+  }
+  if (unknown) push("bad", `보증금을 모르는 대항력 임차인 ${unknown}명`, "떠안을 돈이 얼마인지 모릅니다. 현장에서 계약 내용을 꼭 확인하세요.");
+  if (s.예상인수 && s.예상인수 > take) push("bad", `예상배당표상 떠안을 돈 ${won(s.예상인수)}`, "마이옥션 예상배당표 기준입니다.");
+  for (const t of s.특수 || []) push("bad", `${t} 표시 물건`, "마이옥션이 특수물건으로 표시했습니다.");
+  // 글 전체에서 낱말 찾기
+  const text = [c.정보 && Object.values(c.정보.물건 || {}).map((i) => i.비고).join("\n"), c.정보?.사건명,
+    ...(it ? it.섹션.flatMap((z) => [z.글, ...(z.표 || []).flat(2).map((x) => x.t)]) : []),
+    ...(it?.서류 || []).flatMap((d) => [...(d.글자 || []), ...(d.섹션 || []).flatMap((z) => [z.글, ...(z.표 || []).flat(2).map((x) => x.t)])])].filter(Boolean).join("\n");
+  const plain = text.replace(/[^\n]*(권리\s*또는\s*가처분으로|가등기담보권|대항요건을\s*먼저\s*갖춘|소멸되지\s*아니하는\s*것|미등기건물\s*등이\s*있을)[^\n]*/g, ""); // 매각물건명세서 양식 문구
+  for (const [lv, re, t, d] of WORDS) if (re.test(plain)) push(lv, t, d);
+  if (/공유물\s*분할/.test(c.정보?.사건명 || "")) push("info", "공유물분할을 위한 경매입니다", "근저당 없이 개시결정이 기준이 되는 경우가 많아, 오래된 임차인의 대항력이 넓게 인정될 수 있습니다.");
+  const fails = (c.정보?.기일결과 || []).filter((r) => r.결과 === "유찰").length;
+  if (fails) push("info", `${fails}회 유찰`, "유찰될 때마다 최저가가 20~30% 내려갑니다(법원마다 다름).");
+  const evict = it ? num(kv(secOf(it, "명도비용"))[0]?.[1]) : 0;
+  if (evict) push("info", `예상 명도비용 ${won(evict)}`, "점유자를 내보내는 데 드는 비용입니다(마이옥션 추정).");
+  const order = { bad: 0, warn: 1, info: 2 };
+  return out.sort((a, b) => order[a[0]] - order[b[0]]);
+}
+const CHECKS = ["입찰 1주 전 공개되는 최신 매각물건명세서", "건축물대장의 위반건축물 표시", "현장 방문: 실제 점유자·영업 상태", "대출 가능 금액(근린·상가는 낮게 나올 수 있음)", "입찰 당일 아침 사건 진행 여부(변경·취하)"];
+function riskBlock(c, it) {
+  const list = risks(c, it);
+  return block("조심할 점 (자동 정리)", list.length ? h("ul", { className: "risks" }, list.map(([lv, t, d]) => h("li", { className: lv }, h("b", {}, t), d && h("p", {}, d))))
+    : h("p", { className: "hint" }, "자료에서 찾은 위험 신호는 없습니다."),
+    h("h4", {}, "입찰 전에 직접 확인할 것"), h("ul", { className: "checks" }, CHECKS.map((t) => h("li", {}, t))),
+    h("p", { className: "hint" }, "자료의 낱말과 표를 보고 자동으로 찾은 것입니다. 빠지거나 틀릴 수 있으니 원문 서류를 꼭 확인하세요."));
+}
 function alerts(c, it) {
-  const s = it?.요약 || {}, out = [];
-  if (c.정보?.정지) out.push(["bad", c.정보.정지]);
-  for (const t of s.특수 || []) out.push(["bad", t + " 관련 물건"]);
-  if (s.예상인수) out.push(["bad", `낙찰자가 떠안을 예상 금액 ${won(s.예상인수)}`]);
-  if (s.대항력) out.push(["warn", `대항력 있는 임차인 ${s.대항력}명 (전체 ${s.임차인}명)`]);
-  const unknown = it ? grid(secOf(it, "임차인")).줄.filter((o) => /미상/.test(pick(o, "보증금").split("\n")[0])).length : 0;
-  if (unknown) out.push(["warn", `보증금을 모르는 임차인 ${unknown}명 — 떠안을 돈이 더 클 수 있음`]);
-  return out.length ? h("ul", { className: "alerts" }, out.map(([cls, t]) => h("li", { className: cls }, t))) : null;
+  const list = risks(c, it).filter(([lv]) => lv !== "info").slice(0, 4);
+  return list.length ? h("ul", { className: "alerts" }, list.map(([lv, t]) => h("li", { className: lv }, t))) : null;
+}
+
+/** 시세 탭: 감정평가서 속 시세 근거 쪽, 감정가 단가, 인근 낙찰, 실거래가 조회 링크 */
+const MARKET_KEYS = [[/거래\s*사례/, "인근 거래사례(실제 매매)"], [/평가\s*(사례|전례|선례)/, "인근 평가사례"], [/지가\s*수준|시세는|시세수준/, "인근 시세 의견"], [/비교\s*표준지|표준지\s*공시지가/, "표준지 공시지가"], [/임대\s*사례|임대료/, "임대 사례"]];
+function marketTab(c, it, x) {
+  const k = keyOf(c), i = x.main || {}, n = view.n || 0, addr = i.주소?.[0] || "";
+  const ap = it ? grid(secOf(it, "감정평가현황")).줄 : [];
+  const land = ap.filter((o) => /토지/.test(o["목록"] || "")), bld = ap.filter((o) => /건물/.test(o["목록"] || "") && o._new.includes("목록"));
+  const rows = [];
+  for (const o of land) {
+    const [total, per] = pick(o, "감정가").split("\n"), m2 = num(per), area = (pick(o, "면적").match(/([\d.,]+)\s*㎡/) || [])[1];
+    rows.push(["땅값(감정)", `${won(num(total))}${area ? ` · ${area}㎡` : ""}`], ["땅 단가", m2 ? `㎡당 ${won(m2)} · 평당 ${won(m2 * 3.3058)}` : "-"]);
+  }
+  for (const o of bld) rows.push([`${(o["목록"] || "건물").split("\n")[0]} (감정)`, won(num(pick(o, "감정가").split("\n")[0]))]);
+  const ap2 = (it?.서류 || []).find((d) => d.키 === "judgement");
+  const pages = [];
+  (ap2?.글자 || []).forEach((t, j) => { const hit = MARKET_KEYS.filter(([re]) => re.test(t)).map(([, name]) => name); if (hit.length) pages.push([j, hit]); });
+  const stat = it ? grid(secOf(it, "낙찰통계")).줄.map((o) => [pick(o, "기간"), pick(o, "물건수"), num(pick(o, "평균감정가")), num(pick(o, "평균낙찰가"))]).filter(([, , a, b]) => a && b) : [];
+  const q = encodeURIComponent(addr), a = (t, href, cls = "") => h("a", { className: `btn ${cls}`, href, target: "_blank", rel: "noopener noreferrer" }, t);
+  return [
+    block("감정가로 본 단가", rows.length ? pairs(rows) : h("p", { className: "hint" }, "감정평가 표가 없습니다."),
+      h("p", { className: "hint" }, "감정가는 평가 시점 기준입니다. 실제 거래가와 다를 수 있습니다.")),
+    ap2 ? block("감정평가서 속 시세 근거", pages.length ? h("ul", { className: "cards" }, pages.map(([j, hit]) => h("li", {},
+      h("button", { type: "button", className: "jump", onclick: () => go({ type: "doc", key: k, n, name: "감정평가서", page: j }) }, h("b", {}, `${j + 1}쪽`), h("span", {}, hit.join(" · "))))))
+      : h("p", { className: "hint" }, "글자를 읽은 쪽이 없어 찾지 못했습니다. 감정평가서를 직접 넘겨 보세요."),
+      h("p", { className: "hint" }, "감정평가사가 조사한 주변 실거래·평가 사례와 공시지가가 있는 쪽입니다. 눌러서 바로 보세요.")) : null,
+    stat.length ? block("인근 낙찰가율 (마이옥션, 종류 섞임)", simpleTable(["기간", "건수", "낙찰가율"], stat.map(([p, cnt, av, bv]) => [p, cnt, `${Math.round(bv * 100 / av)}%`]))) : null,
+    block("직접 더 찾아보기",
+      h("div", { className: "links" },
+        a("국토부 실거래가", "https://rt.molit.go.kr/"),
+        a("밸류맵(건물 거래)", "https://www.valueupmap.com/"),
+        a("디스코(건물 거래)", "https://www.disco.re/"),
+        addr && a("네이버 부동산 근처 매물", `https://map.naver.com/p/search/${q}`, "naver")),
+      h("p", { className: "hint" }, "실거래가 공개시스템에서 ‘상업업무용’을 고르고 이 동네를 찾으면 실제 매매 신고가를 볼 수 있습니다.")),
+  ];
+}
+
+/** 입찰가 계산: 넣은 가정으로 "최대 얼마까지"를 계산한다. 추천값이 아니다. */
+let calcs = {};
+async function saveCalcs() { store.set("auction.calc", JSON.stringify(await seal(JSON.stringify(calcs)))); }
+async function loadCalcs() { try { calcs = JSON.parse(await unseal(JSON.parse(store.get("auction.calc")))); } catch { calcs = {}; } }
+function calcTab(c, it, x) {
+  const k = keyOf(c), i = x.main || {}, s = it?.요약 || {};
+  const ten = it ? grid(secOf(it, "임차인")).줄 : [];
+  const take = Math.max(s.예상인수 || 0, ten.filter((o) => /^O/i.test(pick(o, "대항력")) && !/배당요구:\s*(있음|\d)/.test(pick(o, "전입"))).reduce((a, o) => a + num(pick(o, "보증금").split("\n")[0]), 0));
+  const evict = it ? num(kv(secOf(it, "명도비용"))[0]?.[1]) : 0;
+  const home = /아파트|주택|다세대|빌라|연립|다가구/.test(s.종류 || "");
+  const stat = it ? grid(secOf(it, "낙찰통계")).줄.map((o) => [pick(o, "기간"), num(pick(o, "평균감정가")), num(pick(o, "평균낙찰가"))]).filter(([, a, b]) => a && b) : [];
+  const v = { 시세: 0, 인수: take, 미상: 0, 명도: evict, 세율: home ? 1.1 : 4.6, 기타: 0, 이익: 0, ...(calcs[k] || {}) };
+  const out = h("div", { className: "result" });
+  const field = (key, label, unit, hint) => {
+    const input = h("input", { inputMode: "decimal", value: unit === "원" ? (v[key] ? Math.round(v[key] / 1e4).toLocaleString() : "0") : String(v[key]), "aria-label": label,
+      oninput: () => { const n = Number(input.value.replace(/[^\d.]/g, "")) || 0; v[key] = unit === "원" ? n * 1e4 : n; calcs[k] = { ...v }; draw(); clearTimeout(calcTab.t); calcTab.t = setTimeout(saveCalcs, 600); } });
+    return h("label", { className: "field" }, h("span", {}, label), h("div", { className: "inp" }, input, h("em", {}, unit === "원" ? "만원" : unit)), hint && h("small", {}, hint));
+  };
+  const draw = () => {
+    if (!v.시세) {
+      out.replaceChildren(h("p", { className: "hint" }, "위에 예상 시세를 넣으면 계산합니다. 시세는 ‘시세’ 탭의 감정평가서 사례와 실거래가를 보고 직접 정하세요."),
+        i.감정가 ? h("button", { type: "button", className: "small", onclick: () => { v.시세 = i.감정가; calcs[k] = { ...v }; saveCalcs(); render(); } }, `감정가(${won(i.감정가)})로 일단 넣어 보기`) : null);
+      return;
+    }
+    const costs = v.인수 + v.미상 + v.명도 + v.기타 + v.시세 * v.이익 / 100;
+    const max = Math.max(0, Math.floor((v.시세 - costs) / (1 + v.세율 / 100) / 1e4) * 1e4);
+    const low = i.최저가 || 0, ok = max >= low && low > 0;
+    out.replaceChildren(
+      h("div", { className: "big" }, h("small", {}, "이 가정으로 쓸 수 있는 최대 입찰가"), h("strong", {}, won(max))),
+      pairs([["최저가와 비교", low ? (ok ? `최저가보다 ${won(max - low)} 높음 → 입찰 가능` : `최저가보다 ${won(low - max)} 낮음 → 이 가정으로는 손해`) : "-"],
+        ["감정가 대비", i.감정가 ? `${Math.round(max * 100 / i.감정가)}%` : "-"],
+        ["유찰되면 다음 최저가", low ? `약 ${won(low * 0.7)} (30% 내림 기준, 법원마다 20~30%)` : "-"],
+        ["입찰보증금(현금)", low ? `${won(low * Number(i.보증금률 || 10) / 100)}` : "-"],
+        ["들어갈 돈 합계", `${won(max + max * v.세율 / 100 + v.인수 + v.미상 + v.명도 + v.기타)} (입찰가+세금+떠안을 돈+비용)`]]),
+      stat.length ? h("p", { className: "hint" }, "참고, 인근 낙찰가율(마이옥션, 종류 섞임): " + stat.map(([p, a, b]) => `${p} ${Math.round(b * 100 / a)}%`).join(" · ")) : null);
+  };
+  draw();
+  return [block("가정 넣기",
+    field("시세", "예상 시세(팔 수 있는 값)", "원", "‘시세’ 탭 자료를 보고 직접 넣으세요."),
+    field("인수", "떠안을 보증금", "원", take ? "대항력 있고 배당요구 없는 임차인 보증금·예상배당표 기준" : ""),
+    field("미상", "보증금 모르는 임차인 대비 여유", "원", "모르는 보증금이 있으면 넉넉히 넣으세요."),
+    field("명도", "명도·이사비", "원", evict ? "마이옥션 예상 명도비용. 임차인을 계속 두면 0" : ""),
+    field("세율", "취득세 등 비율", "%", home ? "주택은 집 수·금액에 따라 1~12%" : "상가·토지·건물 4.6%"),
+    field("기타", "수리·법무·위반 시정 등", "원", ""),
+    field("이익", "원하는 이익(시세 대비)", "%", "0이면 본전 가격")),
+    block("결과", out, h("p", { className: "hint" }, "넣은 가정으로 계산한 값일 뿐 추천 입찰가가 아닙니다. 시세·대출·세금은 전문가와 확인하세요."))];
 }
 
 function tabsFor(c, it, x) {
@@ -403,10 +536,13 @@ function tabsFor(c, it, x) {
   const used = new Set(["변호사", "권리분석", "진행일정", "매각일정", "감정평가현황", "건축물현황", "임차인", "등기부", "배당", "주의사항", "지역분석", "낙찰사례", "낙찰통계", "명도비용", "사건기본정보"]);
   const S = (t) => it && secOf(it, t), basic = it ? kv(S("사건기본정보")).filter(([a]) => !/감정가|최저가|입찰보증금|소재지/.test(a)) : [];
   T.push(["기본", () => [
+    riskBlock(c, it),
     block("물건 정보", basic.length ? pairs(basic) : null, x.main?.주소.length > 1 ? pairs([["주소", x.main.주소.join("\n")]]) : null),
-    block("주의할 점", x.main?.비고 && h("p", { className: "long" }, x.main.비고), S("주의사항") && pairs(kv(S("주의사항")).filter(([a]) => a !== "주의사항"))),
+    block("법원 비고", x.main?.비고 && h("p", { className: "long" }, x.main.비고), S("주의사항") && pairs(kv(S("주의사항")).filter(([a]) => a !== "주의사항"))),
     s && block("법원", pairs([["법원", `${s.법원명} ${s.담당}`], ["전화", s.전화], ["사건명", s.사건명], ["개시결정", day(s.개시결정)], ["배당요구종기", day(s.배당요구종기)], ["청구금액", Number(s.청구금액) ? full(s.청구금액) : ""]])),
     it && it.섹션.filter((z) => ![...used].some((u) => z.제목.includes(u))).map(generic)]]);
+  if (x.main) T.push(["입찰가", () => calcTab(c, it, x)]);
+  if (x.main) T.push(["시세", () => marketTab(c, it, x)]);
   if (it && (S("변호사") || S("권리분석") || S("배당"))) T.push(["권리분석", () => [
     S("변호사") && block("변호사 검토의견", h("div", { className: "opinion" }, opinion(S("변호사").글))),
     S("권리분석") && block(S("권리분석").제목, S("권리분석").글 && h("p", { className: "long" }, S("권리분석").글), kv(S("권리분석")).map(([a, b]) => [h("h4", {}, a), h("p", { className: "long" }, b.replace(/\n/g, " "))])),
@@ -585,6 +721,7 @@ function listView() {
 
 function render() {
   if (!board) return;
+  const jump = view.type === "doc" && Number.isInteger(view.page) && !view.jumped ? view.page : null;
   const y = scrollY, strip = document.querySelector(".strip")?.scrollLeft || 0, tabx = document.querySelector(".tabs")?.scrollLeft || 0;
   const kids = view.type === "case" ? caseView() : view.type === "doc" ? docView() : listView();
   $app.className = view.type + "view";
@@ -593,6 +730,11 @@ function render() {
   if (s2) s2.scrollLeft = strip;
   if (t2) t2.scrollLeft = tabx;
   scrollTo(0, y);
+  if (jump !== null) {
+    view.jumped = true; history.replaceState(view, "");
+    const fig = document.querySelectorAll(".pages figure")[jump];
+    if (fig) requestAnimationFrame(() => fig.scrollIntoView());
+  }
 }
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden && board && view.type !== "doc" && !document.activeElement?.matches("input,textarea,select")) reload(); });
