@@ -3,7 +3,7 @@ const OWNER = "candj0818", REPO = "auction-watch";
 const API = "https://api.github.com";
 const BASE = `${API}/repos/${OWNER}/${REPO}`;
 const KEY_PAGE = "https://github.com/settings/personal-access-tokens/new?" + new URLSearchParams({
-  name: "auction-dashboard", description: "내 경매 대시보드", target_name: OWNER, expires_in: "366", contents: "read", issues: "write" });
+  name: "auction-dashboard", description: "내 경매 대시보드", target_name: OWNER, expires_in: "365", contents: "read", issues: "write" });
 const COURTS = {
   "서울": ["서울중앙", "서울동부", "서울서부", "서울남부", "서울북부"],
   "경기·인천": ["의정부", "고양", "남양주", "인천", "부천", "수원", "성남", "여주", "평택", "안산", "안양"],
